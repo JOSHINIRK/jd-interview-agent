@@ -25,3 +25,15 @@ schema (`category`, `linked_to`, single-string notes) and are kept as history on
   requires the word "json" in the input message.
 - If JSON parsing or schema validation fails, the same call is retried once with the error message appended.
 - Copies of `<jd>` / `</jd>` inside the pasted JD are replaced with `[jd]` / `[/jd]`, so the data can't close the tag.
+
+## Prompt changes for coverage, regenerate and consistency (2026-12-02)
+
+The generator prompts (V1, Final) were **not changed**, so earlier V1 vs Final comparisons stay valid. Two new
+supporting prompts were added:
+
+| Version | File | What changed | Why | Result |
+|---|---|---|---|---|
+| Requirements v1 | `requirements_v1.md` | New extractor prompt: list each skill / responsibility / qualification once, as a 3–12 word phrase copied word for word, with a category and a priority that must come from the JD's own words ("Do not guess"). Returns `{"requirements": [...]}`; not a JD → empty list. | The coverage map needs the JD's requirement list. It's a separate call so the Generator prompts stay identical. | First real run (Technical sample): 25 requirements, 0 rejected by the code check, 14 covered (56%). Code overrides the model's priority with the keyword rule. |
+| Regenerate v1 | `regenerate_v1.md` | Appended to the selected generator prompt. Replace ONLY the listed ids, keep the required type, don't duplicate the other questions, prefer `<missed_requirements>`, and treat `<user_feedback>` as a style preference that can't override the rules. Returns `{"questions": [...]}` for the replaced ids only. | Lets a recruiter swap one weak question, or all unlocked ones, without regenerating the whole set. | Real runs: single replace kept 6/6. "Replace 8 unlocked" dropped 6/6 → 4/6 (Judge found a duplicate pair and an out-of-scope question). Recorded in TESTING.md. |
+
+The consistency test reuses the existing prompts unchanged: it just runs the full pipeline N times.

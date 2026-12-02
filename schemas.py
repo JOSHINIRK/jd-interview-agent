@@ -120,6 +120,45 @@ class NotAJobDescription(Exception):
     pass
 
 
+def validate_replacements(data: Any, target_ids: list[int]) -> dict[int, dict]:
+    """Parse a regenerate reply into {id: question}. Accepts {"questions": [...]}, {"question": {...}} or a bare
+    question object (single target). Every target id must be answered; extra ids are ignored."""
+    if isinstance(data, dict) and isinstance(data.get("questions"), list):
+        items = data["questions"]
+    elif isinstance(data, dict) and isinstance(data.get("question"), dict):
+        items = [data["question"]]
+    elif isinstance(data, dict) and "question" in data and isinstance(data.get("question"), str):
+        items = [data]
+    else:
+        raise SchemaError('expected {"questions": [...]}')
+    parsed = []
+    for raw in items:
+        try:
+            parsed.append(GenQuestion.model_validate(raw))
+        except ValidationError as e:
+            raise SchemaError(_short(e)) from e
+    out: dict[int, dict] = {}
+    unnumbered = []
+    for q in parsed:
+        try:
+            qid = int(q.id)
+        except (TypeError, ValueError):
+            qid = None
+        if qid in target_ids and qid not in out:
+            out[qid] = q
+        else:
+            unnumbered.append(q)
+    for qid in target_ids:                      # fill any missing ids in order from unnumbered replies
+        if qid not in out and unnumbered:
+            out[qid] = unnumbered.pop(0)
+    missing = [t for t in target_ids if t not in out]
+    if missing:
+        raise SchemaError(f"no replacement returned for question id(s) {missing}")
+    return {qid: {"id": qid, "type": normalise_type(q.type), "type_raw": q.type, "question": q.question.strip(),
+                  "jd_reference": q.jd_reference, "skill_tested": q.skill_tested, "good_answer": q.good_answer}
+            for qid, q in out.items()}
+
+
 # ---------- Judge ----------
 class JudgeIssue(BaseModel):
     model_config = ConfigDict(extra="ignore")

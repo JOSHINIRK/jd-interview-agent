@@ -41,3 +41,23 @@ Results table (V1 vs Final on [N] public JDs, [runs] run(s) each):
 - [e.g. more public JDs across fields and seniority levels, several runs each for pass rates]
 - [e.g. a second, different Judge model to reduce single-model bias]
 - [Your ideas]
+
+## Coverage results
+
+> Fill from real runs (coverage panel, evaluate.html "Coverage" column, or the CSV). Don't invent numbers.
+
+| JD | Version | Requirements found | Covered | Coverage % | Must-haves missed |
+|---|---|---|---|---|---|
+| [ ] | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+What I noticed: [ ]
+
+## Consistency results
+
+> Fill from the Consistency test (Markdown export) or evaluate.html Consistency mode. State the number of runs.
+
+| JD | Version | Runs | Pass rate | First-try pass rate | Weakest check | Repair rate | Stability (X of 10 repeat) |
+|---|---|---|---|---|---|---|---|
+| [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] | [ ] |
+
+What this says about reliability: [ ]

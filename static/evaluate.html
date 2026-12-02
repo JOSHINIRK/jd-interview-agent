@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Batch evaluation · JD → Interview Questions</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23a21caf%22/%3E%3Cpath d=%22M9 17l5 5 9-11%22 stroke=%22white%22 stroke-width=%223.5%22 fill=%22none%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
@@ -41,6 +42,12 @@
         <label class="toggle"><input type="checkbox" id="auto-repair" checked> Auto-repair once</label>
         <label class="toggle" for="runs">Runs per JD and version
           <select id="runs"><option>1</option><option>2</option><option>3</option></select></label>
+      </fieldset>
+      <fieldset>
+        <legend>Consistency mode</legend>
+        <label class="toggle"><input type="checkbox" id="cons-mode"> Run each JD several times and show pass RATES</label>
+        <label class="toggle" for="cons-n">Runs each
+          <select id="cons-n"><option>3</option><option selected>5</option><option>10</option></select></label>
       </fieldset>
       <p class="muted small" id="cost-note"></p>
       <div class="actions-row">

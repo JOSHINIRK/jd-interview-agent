@@ -35,15 +35,31 @@ def settings():
                            timeout_s=5, rate_limit_per_min=100, min_jd_chars=150, max_jd_chars=15000, port=0)
 
 
-class FakeClient:
-    """Mimics client.responses.create. Replies are dicts (sent as JSON), strings (sent raw) or exceptions (raised)."""
+EXTRACTOR_MARK = "You extract the requirements"
 
-    def __init__(self, replies):
+
+class FakeClient:
+    """Mimics client.responses.create. Replies are dicts (sent as JSON), strings (sent raw) or exceptions (raised).
+
+    The requirement extractor runs in parallel with the Generator, so its calls are answered from `extract_reply`
+    (default: no requirements) and recorded in `extract_calls`, keeping the main reply queue deterministic.
+    """
+
+    def __init__(self, replies, extract_reply=None):
         self.replies = list(replies)
         self.calls = []
+        self.extract_calls = []
+        self.extract_reply = {"requirements": []} if extract_reply is None else extract_reply
         self.responses = SimpleNamespace(create=self._create)
 
     def _create(self, **kwargs):
+        if kwargs.get("instructions", "").startswith(EXTRACTOR_MARK):
+            self.extract_calls.append(kwargs)
+            r = self.extract_reply
+            if isinstance(r, Exception):
+                raise r
+            return SimpleNamespace(output_text=r if isinstance(r, str) else json.dumps(r), status="completed",
+                                   incomplete_details=None, usage=SimpleNamespace(input_tokens=10, output_tokens=5))
         self.calls.append(kwargs)
         if not self.replies:
             raise AssertionError("FakeClient ran out of replies")
@@ -51,4 +67,5 @@ class FakeClient:
         if isinstance(r, Exception):
             raise r
         text = r if isinstance(r, str) else json.dumps(r)
-        return SimpleNamespace(output_text=text, status="completed", incomplete_details=None)
+        return SimpleNamespace(output_text=text, status="completed", incomplete_details=None,
+                               usage=SimpleNamespace(input_tokens=100, output_tokens=50))

@@ -1,0 +1,46 @@
+{
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "window functions",
+      "category": "skill",
+      "priority": "unclear"
+    },
+    {
+      "id": "R2",
+      "text": "Power BI dashboards that track weekly sales",
+      "category": "responsibility",
+      "priority": "unclear"
+    },
+    {
+      "id": "R3",
+      "text": "Clean, validate and transform raw data",
+      "category": "responsibility",
+      "priority": "unclear"
+    },
+    {
+      "id": "R4",
+      "text": "Run data quality checks",
+      "category": "responsibility",
+      "priority": "unclear"
+    },
+    {
+      "id": "R5",
+      "text": "basic statistics",
+      "category": "skill",
+      "priority": "unclear"
+    },
+    {
+      "id": "R6",
+      "text": "Kubernetes cluster administration",
+      "category": "skill",
+      "priority": "must_have"
+    },
+    {
+      "id": "R7",
+      "text": "window functions",
+      "category": "skill",
+      "priority": "unclear"
+    }
+  ]
+}

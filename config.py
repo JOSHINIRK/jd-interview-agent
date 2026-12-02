@@ -99,3 +99,11 @@ def judge_prompt() -> str:
 
 def repair_prompt() -> str:
     return read_prompt(_registry()["repair"])
+
+
+def requirements_prompt() -> str:
+    return read_prompt(_registry()["requirements"])
+
+
+def regenerate_prompt() -> str:
+    return read_prompt(_registry()["regenerate"])

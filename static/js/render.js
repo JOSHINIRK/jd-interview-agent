@@ -40,6 +40,10 @@ const ICON_PATHS = {
   trash: "M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3",
   open: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
   close: "M6 6l12 12M18 6L6 18",
+  pin: "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  undo: "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3",
+  beaker: "M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3M7 14h10",
 };
 
 export function icon(name, cls = "icon") {
@@ -64,12 +68,14 @@ export function statusLabel(pass, { passText = "Pass", failText = "Fail" } = {})
 }
 
 // ---------- toasts ----------
-export function toast(msg, kind = "") {
+/** action = {label, fn}: adds a button (e.g. "Undo") and keeps the toast up longer. */
+export function toast(msg, kind = "", action = null) {
   const root = document.getElementById("toasts");
   if (!root) return;
-  const t = h("div", { class: `toast ${kind}` }, icon(kind === "bad" ? "warn" : "check"), msg);
+  const t = h("div", { class: `toast ${kind}` }, icon(kind === "bad" ? "warn" : "check"), msg,
+    action ? h("button", { class: "toast-action", type: "button", onclick: () => { t.remove(); action.fn(); } }, action.label) : null);
   root.append(t);
-  setTimeout(() => t.remove(), 3200);
+  setTimeout(() => t.remove(), action ? 8000 : 3200);
 }
 
 // ---------- empty / loading / error ----------
@@ -83,7 +89,7 @@ export function emptyState(hints) {
 
 const STEPS = [
   ["read", "Reading JD"], ["generate", "Writing questions"], ["checks", "Running checks"],
-  ["judge", "Judge reviewing"], ["done", "Done"],
+  ["judge", "Judge reviewing"], ["coverage", "Mapping coverage"], ["done", "Done"],
 ];
 
 /** Loading card with a step tracker driven by real server progress events. Returns {el, update(evt)}. */
@@ -230,6 +236,7 @@ export function metaPills(result) {
       : h("span", { class: "pill" }, "Attempt 1"),
     result.history?.length > 1 ? h("span", { class: "pill" }, `Scores: ${result.history.map((x) => `${x.score}/6`).join(" → ")}`) : null,
     h("span", { class: "pill" }, `${result.seconds}s`),
+    result.edits ? h("span", { class: "pill repair" }, icon("edit"), `Edited: ${result.edits} change${result.edits > 1 ? "s" : ""}`) : null,
     result.judge?.available ? null : h("span", { class: "pill repair" }, icon("warn"), "Judge unavailable"));
 }
 
@@ -297,7 +304,7 @@ export function jdPane(jd) {
 }
 
 // ---------- question cards ----------
-export function questionCard(q, { onLink, onCopy, compact = false } = {}) {
+export function questionCard(q, { onLink, onCopy, onRegen, onLock, onUndo, canUndo = false, regenDisabled = false, compact = false } = {}) {
   const issues = q.issues || [];
   const hard = issues.filter((i) => !i.advisory);
   const linkOk = q.link_match && !["notfound", "missing"].includes(q.link_match);
@@ -309,15 +316,25 @@ export function questionCard(q, { onLink, onCopy, compact = false } = {}) {
     linkBtn.addEventListener("focus", () => onLink(q.jd_reference, linkBtn));
     linkBtn.addEventListener("click", () => onLink(q.jd_reference, linkBtn));
   }
-  return h("article", { class: `card qcard t-${q.type}${hard.length ? " has-issue" : ""}`, "data-type": q.type, "aria-labelledby": `q-${q.id}-${compact ? "c" : "m"}` },
+  return h("article", { class: `card qcard t-${q.type}${hard.length ? " has-issue" : ""}${q.locked ? " locked" : ""}`, "data-type": q.type, "data-qid": q.id, "aria-labelledby": `q-${q.id}-${compact ? "c" : "m"}` },
     h("div", { class: "qtop" },
       h("span", { class: "qnum" }, q.id),
       h("span", { class: `badge t-${q.type}` }, TYPE_LABEL[q.type] || "Unlabelled"),
       q.type === "unknown" && q.type_raw ? h("span", { class: "muted small" }, `(model said “${q.type_raw}”)`) : null,
       hard.length ? h("span", { class: "verdict fail" }, icon("cross"), `${hard.length} issue${hard.length > 1 ? "s" : ""}`) : null,
-      onCopy ? h("button", { class: "btn small ghost copy", type: "button", "aria-label": `Copy question ${q.id}`, onclick: () => onCopy(q) }, icon("copy"), "Copy") : null),
+      q.regenerated ? h("span", { class: "badge regen" }, icon("refresh"), "Regenerated") : null,
+      h("span", { class: "qactions no-print" },
+        canUndo && onUndo ? h("button", { class: "btn small ghost", type: "button", "aria-label": `Undo regenerate of question ${q.id}`, onclick: () => onUndo(q) }, icon("undo"), "Undo") : null,
+        onLock ? h("button", { class: `btn small ghost lock${q.locked ? " on" : ""}`, type: "button", "aria-pressed": String(!!q.locked),
+          "aria-label": `${q.locked ? "Unlock" : "Lock"} question ${q.id}`, title: q.locked ? "Locked: kept by Regenerate all" : "Lock: keep this question when using Regenerate all",
+          onclick: () => onLock(q) }, icon("pin"), q.locked ? "Locked" : "Lock") : null,
+        onRegen ? h("button", { class: "btn small ghost regen-btn", type: "button", "aria-label": `Regenerate question ${q.id}`, "aria-haspopup": "dialog",
+          disabled: regenDisabled || null, title: regenDisabled ? "Another question is being regenerated" : "Replace this question",
+          onclick: (e) => onRegen(q, e.currentTarget.closest(".qcard")) }, icon("refresh"), "Regenerate") : null,
+        onCopy ? h("button", { class: "btn small ghost copy", type: "button", "aria-label": `Copy question ${q.id}`, onclick: () => onCopy(q) }, icon("copy"), "Copy") : null)),
     h("p", { class: "qtext", id: `q-${q.id}-${compact ? "c" : "m"}` }, q.question),
-    linkBtn,
+    h("div", { class: "qlinks" }, linkBtn,
+      (q.requirement_ids || []).map((rid) => h("span", { class: "req-tag", title: "JD requirement this question covers" }, `Covers ${rid}`))),
     q.skill_tested && !compact ? h("p", { class: "qskill" }, `Skill tested: ${q.skill_tested}`) : null,
     h("details", { class: "goodans", open: !compact },
       h("summary", {}, "What a good answer looks like"),

@@ -44,6 +44,11 @@ def parse_json(text: str):
         raise SchemaError(f"not valid JSON ({e.msg} at line {e.lineno})") from e
 
 
+def add_tokens(a: dict, b: dict | None) -> dict:
+    b = b or {}
+    return {"input": a.get("input", 0) + b.get("input", 0), "output": a.get("output", 0) + b.get("output", 0)}
+
+
 class AIClient:
     def __init__(self, settings: Settings, client=None):
         self.s = settings
@@ -73,7 +78,9 @@ class AIClient:
         if getattr(resp, "status", None) == "incomplete":
             reason = getattr(getattr(resp, "incomplete_details", None), "reason", "") or "unknown"
             raise SchemaError(f"reply was cut off ({reason}); raise OPENAI_MAX_OUTPUT_TOKENS if this repeats")
-        return getattr(resp, "output_text", "") or ""
+        usage = getattr(resp, "usage", None)
+        tokens = {"input": int(getattr(usage, "input_tokens", 0) or 0), "output": int(getattr(usage, "output_tokens", 0) or 0)}
+        return getattr(resp, "output_text", "") or "", tokens
 
     def _bounded(self, kwargs):
         """Run one SDK call with a hard deadline. A call that overruns is abandoned (its thread finishes on its own)."""
@@ -89,20 +96,22 @@ class AIClient:
         """Call the model and return validate(parsed_json). One retry on bad JSON/schema, then a clean AIError.
 
         NotAJobDescription is passed straight through (it is a valid answer, not a format failure).
-        Returns (result, meta) where meta = {"parse_retries": 0|1}.
+        Returns (result, meta) where meta = {"parse_retries": 0|1, "tokens": {"input": n, "output": n}}.
         """
         model = model or self.s.model
         # JSON mode requires the word "json" in the INPUT message (not only the instructions), so a fixed
         # reply-format line is appended after the tagged data. It sits outside <jd>, so it is ours, not the user's.
         user = user + "\n\nReply with one JSON object only."
         last_err = None
+        tokens = {"input": 0, "output": 0}
         for attempt in (1, 2):
             prompt = user if attempt == 1 else (
                 user + "\n\nYour previous reply could not be used: " + str(last_err)
                 + ". Reply again with ONLY one valid JSON object in the required shape. No markdown.")
-            text = self._call_with_errors(model, system, prompt, label)
+            text, used = self._call_with_errors(model, system, prompt, label)
+            tokens = add_tokens(tokens, used)
             try:
-                return validate(parse_json(text)), {"parse_retries": attempt - 1}
+                return validate(parse_json(text)), {"parse_retries": attempt - 1, "tokens": tokens}
             except NotAJobDescription:
                 raise
             except SchemaError as e:

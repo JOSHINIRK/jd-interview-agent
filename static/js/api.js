@@ -116,3 +116,60 @@ export async function downloadWord(result) {
     return await r.blob();
   } catch (e) { throw networkError(e); }
 }
+
+async function postJSON(path, body, signal) {
+  const t = withTimeout(signal);
+  try {
+    const r = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: t.signal,
+    });
+    if (!r.ok) throw await readError(r);
+    return await r.json();
+  } catch (e) { throw networkError(e); } finally { t.done(); }
+}
+
+/** Replace ONE question. body: {jd, promptVersion, questions, targetId, reason, type, requirements, unclear_requirements, previousPassed} */
+export function regenerateQuestion(body, signal) {
+  return postJSON("/api/regenerate-question", body, signal);
+}
+
+/** "Regenerate all" that keeps locked questions. body: {..., lockedIds} */
+export function regenerateUnlocked(body, signal) {
+  return postJSON("/api/regenerate-unlocked", body, signal);
+}
+
+/**
+ * Consistency test: POST /api/consistency streams run_start / progress / run_done events, then a summary.
+ * onEvent gets every event. Resolves with {records, summary, ...}. Aborting stops the server after the current run.
+ */
+export async function consistencyStream(body, { signal, onEvent } = {}) {
+  const ctl = new AbortController();
+  // Generous client timeout: each run can take several AI calls.
+  const timer = setTimeout(() => ctl.abort(new DOMException("timeout", "TimeoutError")), (body.runs || 5) * 4 * 60 * 1000);
+  if (signal) signal.addEventListener("abort", () => ctl.abort(signal.reason), { once: true });
+  try {
+    const r = await fetch("/api/consistency", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctl.signal,
+    });
+    if (!r.ok) throw await readError(r);
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.type === "summary") return msg;
+        if (msg.type === "error") throw new ApiError(msg.error, { status: msg.status, code: msg.code });
+        onEvent?.(msg);
+      }
+    }
+    throw new ApiError("The server closed the connection before finishing. Please try again.", { code: "STREAM_CLOSED" });
+  } catch (e) { throw networkError(e); } finally { clearTimeout(timer); }
+}

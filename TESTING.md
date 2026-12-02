@@ -98,3 +98,62 @@ attempt was displayed. Fixed afterwards (see §4). Run 2's table shows what was 
 - Screen-reader walkthrough (only semantic markup and ARIA were checked, not a real screen reader).
 - Safari / Firefox (only Edge/Chromium was tested).
 - Run 2 happened before the "keep better attempt" change, so the batch hasn't been re-run since that change.
+
+---
+
+# Part 2: Coverage map, regenerate, consistency test (2026-12-02)
+
+## 7. Automated tests
+
+`python -m pytest` → **127 passed**. `node --test tests/js/*.test.mjs` → **8 passed**.
+
+| Area | File | What is covered |
+|---|---|---|
+| Coverage | `tests/test_coverage.py` (14) | must-have / nice-to-have / unclear from JD words (line, then heading; "Requirements" heading alone is NOT must-have; both words on one line → unclear); invented phrase rejected; duplicate dropped; model's priority ignored; question → requirement mapping (exact, reordered words); coverage % maths (3 of 5 = 60%); zero requirements → no %; must-have-missed warning; pipeline keeps 6 checks; extractor failure → coverage unavailable but questions delivered |
+| Regenerate | `tests/test_regenerate.py` (14) | mix-after-change (situational 2→1 breaks, behavioural 4→3 fine, keep same never breaks); regressions only list checks that got worse; reply shapes accepted, missing target rejected; only the target changes; locked flag kept; reason sent as `<user_feedback>`; missed requirements sent; a new banned question is a **marked regression**; type change that breaks the mix warns and fails Mix; unlocked-only replace; route errors (bad target, short JD, all locked) |
+| Consistency | `tests/test_consistency.py` (13) | pass rate, per-check rates, weakest check + most common reason, repair rate, first-try rate; errors count as not passed but are excluded from check rates and time; coverage avg/min/max skips missing; stability (repeats between runs, averaged over all pairs; needs 2+ runs); runner events; input error stops the test; NDJSON route; `runs` validation; rate limit charges per run |
+| Front-end logic | `tests/js/logic.test.mjs` (8) | live mix warning; undo restores the old question **and** its old checklist/coverage; undo is last-in-first-out; snapshots are deep copies; locks |
+
+## 8. Manual test checklist
+
+Tick these in the browser before a demo. Results recorded from 2026-12-02 runs (real AI unless marked "mocked").
+
+### Coverage map
+| # | Step | Expected | Result |
+|---|---|---|---|
+| C1 | Generate Technical JD (Final) | Coverage panel under the scorecard with ring, "X of Y covered (Z%)", chips | ✅ real: 14 of 25 (56%), 13.7 s |
+| C2 | Look for a must-have that has no question | Red-outlined chip + amber warning; score unchanged | ✅ real: R25 "Minimum 4 years of programming…" missed, PASS 6/6 still |
+| C3 | Priority tags | Only where the JD uses the words | ✅ real: "Minimum…" → Must-have; "Degree… (preferred)" → Nice-to-have; 23 others unclear |
+| C4 | Click a covered chip | JD phrase highlighted, linked card(s) outlined | ✅ real: 1 card highlighted |
+| C5 | Hover a card's "Linked to" | Its requirement chips highlighted | ✅ real: R1, R2 |
+| C6 | Coverage on evaluate.html + CSV | Coverage column and CSV columns | ✅ mocked |
+| C7 | Extractor fails | Panel shows "Coverage unavailable", questions still shown | ✅ unit test only (not forced in the browser) |
+
+### Regenerate / lock / undo (Non-technical JD, Final)
+| # | Step | Expected | Result |
+|---|---|---|---|
+| R1 | Open the popover, change the type of a situational question when only 2 exist | Live warning "breaks the 3/3/2 mix" | ✅ mocked result. ⚠ In the real run there were 3 situational questions, so the warning correctly said "stays valid" |
+| R2 | Esc closes the popover | Focus returns to the button | ✅ |
+| R3 | Regenerate Q4, reason "too generic" | Spinner only on Q4; other Regenerate buttons paused; swap animation; "Regenerated" badge; toast "Question 4 replaced. Checklist: 6/6" with Undo | ✅ real |
+| R4 | Undo | Old Q4 back, old checklist back | ✅ real: 6/6 → 6/6 restored |
+| R5 | Lock Q1, Q2 → "Regenerate all (keep 2 locked)" | Q1, Q2 unchanged, the other 8 replaced | ✅ real (locks held) |
+| R6 | Same step: score after Regenerate all | Ideally still 6/6 | ❌ **FAILED: real run dropped 6/6 → 3/6** in the browser. Reproduced in a script: 6/6 → **4/6**, regressions `no_duplicates` (Judge: two new questions both about training/mentoring) and `appropriate` (Judge: a question broader than the JD). Shown in the scorecard and as regressions; Undo restores the old set. Fix applied: the toast now names the regressed checks. Root cause not fixed: rewriting 8 questions at once is much riskier than 1 |
+| R7 | Reload page → History → Open | Locked state, "Regenerated" badges and "Edited: 3 changes" kept | ✅ real |
+| R8 | Regenerate when the API times out | Error toast with Retry, result stays, spinner clears | ✅ mocked 504 |
+
+### Consistency test (Clear JD, Final, 3 runs)
+| # | Step | Expected | Result |
+|---|---|---|---|
+| K1 | Runs selector note | Says it makes several AI calls | ✅ "about 9–15 AI calls" for 3 runs |
+| K2 | Start | "Run k of 3…", live mini-rows, Generate disabled | ✅ real, 56 s total |
+| K3 | Results | Headline, heatmap, per-check bars, 4 stat cards, weakest-check callout | ✅ real: **Passed 2 of 3 (67%)**; first try 1/3; repair rate 2/3; coverage 51% (48–52%); stability 4.3 of 10; avg 18.5 s, ~8,961 tokens/run |
+| K4 | Hover the red cell | Failure reason | ✅ real: run 3 "Specific notes": Judge said bullets "could be satisfied by generic statements" |
+| K5 | Export CSV and Markdown | Files with per-run rows and the summary | ✅ real |
+| K6 | evaluate.html → Consistency mode | Confirm dialog with call estimate; pass rates table; totals; CSV; error rows kept | ✅ mocked (one pair forced to time out → ERROR row) |
+| K7 | "Stop after this run" | Server finishes the current run then stops; finished rows kept | ⚠ Wired (stream close sets a cancel flag) but **not tested in the browser**. Note: no summary is shown for a stopped test |
+
+## 9. Honest notes from these runs
+- **Consistency matters:** the same JD and prompt passed 2 of 3 times, and only 1 of 3 on the first attempt. Single-run results (§3) overstate reliability.
+- **Question stability is low** (4.3 of 10 repeat between runs). The tool gives different questions each time, which is good for variety and bad for repeatability.
+- **Coverage is modest** (40–56% in these runs): 10 questions can't cover 25 extracted requirements. That's expected, and it's why coverage is informational.
+- These are 1–3 runs each. Use the Consistency test with 5–10 runs before quoting numbers.

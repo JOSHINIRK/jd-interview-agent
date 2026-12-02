@@ -1,10 +1,16 @@
 // Main page controller: input panel, generate (single or compare), results, filters, exports, history.
 import * as api from "./api.js";
+import { startConsistency } from "./consistency.js";
+import { coveragePanel } from "./coverage.js";
 import { asPlainText, copyText, download, questionText, slug, toCSV, toMarkdown } from "./export.js";
 import {
   emptyState, errorCard, h, historyDrawer, icon, jdPane, loadingState, metaPills, questionCard, scorecard,
   toast, unclearPanel, warningsBlock,
 } from "./render.js";
+import { TYPE_LABEL } from "./export.js";
+import {
+  applyRegen, canUndo, createEditStack, lockedIds, mixAfterChange, passedMap, pushEdit, toggleLock, undo,
+} from "./logic.js";
 import { clearHistory, deleteRun, getItem, loadHistory, newId, saveRun, setItem } from "./storage.js";
 
 const $ = (s) => document.querySelector(s);
@@ -13,6 +19,7 @@ const els = {
   gen: $("#generate-btn"), genLabel: $("#generate-label"), cancel: $("#cancel-btn"), clear: $("#clear-btn"),
   compare: $("#compare-mode"), repair: $("#auto-repair"), chips: $("#sample-chips"), file: $("#file-input"),
   theme: $("#theme-btn"), themeLabel: $("#theme-label"), history: $("#history-btn"), serverNote: $("#server-note"),
+  cons: $("#cons-btn"), consRuns: $("#cons-runs"), consNote: $("#cons-note"),
 };
 
 let CONFIG = null;
@@ -63,6 +70,9 @@ function bindEvents() {
     els.genLabel.textContent = els.compare.checked ? "Compare V1 vs Final" : "Generate questions";
   });
   els.history.addEventListener("click", openHistory);
+  els.cons.addEventListener("click", runConsistency);
+  els.consRuns.addEventListener("change", consNote);
+  consNote();
   els.file.addEventListener("change", onFile);
   $("#upload-btn").addEventListener("click", () => els.file.click());
   document.addEventListener("keydown", (e) => {
@@ -136,9 +146,40 @@ async function onFile() {
   } catch (e) { toast(e.message, "bad"); }
 }
 
+// ---------- consistency test ----------
+function consNote() {
+  const n = Number(els.consRuns.value);
+  // Each run = Generator + Judge + requirement extractor (3 calls), or 5 if it is auto-repaired.
+  els.consNote.textContent = `Runs the same JD ${n} times with the selected prompt to measure reliability. ` +
+    `This makes about ${n * 3}–${n * 5} AI calls and takes roughly ${Math.round(n * 0.3)}–${n} minutes.`;
+}
+
+async function runConsistency() {
+  if (running) return;
+  const jd = els.jd.value.trim();
+  const v = validation(jd);
+  if (!v.ok) { toast(v.msg || "Paste a job description first.", "bad"); els.jd.focus(); return; }
+  const version = els.version.value;
+  const label = CONFIG.versions.find((x) => x.key === version)?.label || version;
+  current = null;
+  resetEdits();
+  els.results.classList.remove("static");
+  els.results.scrollIntoView({ behavior: "smooth", block: "start" });
+  await startConsistency(els.results, {
+    jd, version, label, runs: Number(els.consRuns.value), checks: CONFIG.checks, model: CONFIG.model,
+    title: (jd.split("\n").find((l) => l.trim()) || "JD").trim().slice(0, 60),
+    onBusy: (busy, ctl) => {
+      running = busy ? ctl : null;
+      setBusy(busy);
+      els.cancel.hidden = true;          // the consistency card has its own "Stop after this run" button
+    },
+  });
+}
+
 // ---------- run ----------
 function setBusy(b) {
   els.gen.disabled = b;
+  els.cons.disabled = b;
   els.cancel.hidden = !b;
   els.results.setAttribute("aria-busy", String(b));
 }
@@ -179,6 +220,7 @@ async function run(jdText = els.jd.value, forceMode = null) {
     if (e.code !== "CANCELLED") toast(e.message, "bad");
     return;
   }
+  resetEdits();
   current = { id: newId(), ts: Date.now(), mode: compare ? "compare" : "single", jd, results,
     title: Object.values(results)[0].role_title || "Untitled role" };
   if (!saveRun(current)) toast("History could not be saved (browser storage unavailable).", "bad");
@@ -193,8 +235,121 @@ function show(entry, errors = {}, retry = null) {
 }
 
 // ---------- single result ----------
-function actionsBar(result, jd) {
+// View state that survives re-renders after an edit (filters, which card is busy, which cards just changed).
+const view = { type: "all", onlyIssues: false, busyId: null, flash: [], rerender: false };
+let edits = createEditStack();   // undo stack for the result on screen (reset on every new run / opened run)
+
+function resetEdits() {
+  edits = createEditStack();
+  view.busyId = null;
+  view.flash = [];
+  view.rerender = false;
+}
+
+/** Replace the shown result after an edit, save it to history, and re-render. */
+function commitResult(entry, result) {
+  entry.results[result.promptVersion] = result;
+  current = entry;
+  if (!saveRun(entry)) toast("History could not be saved (browser storage unavailable).", "bad");
+  renderSingle(entry, result);
+}
+
+function regenBody(entry, result, extra) {
+  return {
+    jd: entry.jd, promptVersion: result.promptVersion, questions: result.questions,
+    requirements: result.requirements || [], unclear_requirements: result.unclear_requirements || [],
+    previousPassed: passedMap(result.checklist), ...extra,
+  };
+}
+
+async function doRegenerate(entry, result, q, { reason, type }) {
+  view.busyId = q.id;
+  renderSingle(entry, result);
+  try {
+    const resp = await api.regenerateQuestion(regenBody(entry, result, { targetId: q.id, reason, type }));
+    pushEdit(edits, result, [q.id]);
+    const next = applyRegen(result, resp);
+    view.busyId = null;
+    view.flash = [q.id];
+    commitResult(entry, next);
+    const regress = resp.regressions?.length ? ` · now failing: ${resp.regressions.join(", ")}` : "";
+    toast(`Question ${q.id} replaced. Checklist: ${next.checklist.score}/${next.checklist.total}${regress}`,
+      resp.regressions?.length ? "bad" : "", { label: "Undo", fn: () => doUndo(entry) });
+  } catch (e) {
+    view.busyId = null;
+    renderSingle(entry, result);
+    toast(`Couldn't regenerate question ${q.id}: ${e.message}`, "bad", { label: "Retry", fn: () => doRegenerate(entry, current.results[result.promptVersion], q, { reason, type }) });
+  }
+}
+
+async function doRegenerateUnlocked(entry, result) {
+  const locked = lockedIds(result.questions);
+  const targets = result.questions.filter((q) => !q.locked).map((q) => q.id);
+  if (!targets.length) { toast("Every question is locked. Unlock at least one to regenerate.", "bad"); return; }
+  view.busyId = "all";
+  renderSingle(entry, result);
+  try {
+    const resp = await api.regenerateUnlocked(regenBody(entry, result, { lockedIds: locked }));
+    pushEdit(edits, result, targets);
+    const next = applyRegen(result, resp);
+    view.busyId = null;
+    view.flash = targets;
+    commitResult(entry, next);
+    const regress = resp.regressions?.length ? ` · now failing: ${resp.regressions.join(", ")}` : "";
+    toast(`Replaced ${targets.length} unlocked question(s), kept ${locked.length} locked. Checklist: ${next.checklist.score}/${next.checklist.total}${regress}`,
+      resp.regressions?.length ? "bad" : "", { label: "Undo", fn: () => doUndo(entry) });
+  } catch (e) {
+    view.busyId = null;
+    renderSingle(entry, result);
+    toast(`Regenerate all failed: ${e.message}`, "bad", { label: "Retry", fn: () => doRegenerateUnlocked(entry, current.results[result.promptVersion]) });
+  }
+}
+
+function doUndo(entry) {
+  const shown = Object.values(entry.results)[0];
+  const back = undo(edits, shown);
+  if (!back) { toast("Nothing to undo."); return; }
+  view.flash = [];
+  commitResult(entry, back);
+  toast(`Undone. Checklist: ${back.checklist.score}/${back.checklist.total}`);
+}
+
+/** Small popover inside the card: reason, optional type change with a live 3/3/2 warning, Confirm / Cancel. */
+function openRegenPopover(entry, result, q, cardEl) {
+  cardEl.querySelector(".regen-pop")?.remove();
+  const reason = h("textarea", { id: `reason-${q.id}`, rows: "2", maxlength: "300", placeholder: "Optional: why replace it?" });
+  const quick = ["too generic", "already asked", "make it harder", "cover a missed requirement"].map((t) =>
+    h("button", { class: "chip-btn", type: "button", onclick: () => { reason.value = reason.value ? `${reason.value}, ${t}` : t; reason.focus(); } }, t));
+  const typeSel = h("select", { id: `type-${q.id}` },
+    h("option", { value: "keep" }, `Keep same (${TYPE_LABEL[q.type] || "Unlabelled"})`),
+    ["role_skill", "behavioural", "situational"].filter((t) => t !== q.type).map((t) => h("option", { value: t }, TYPE_LABEL[t])));
+  const warn = h("p", { class: "validation", "aria-live": "polite" });
+  const syncWarn = () => {
+    const m = mixAfterChange(result.questions, q.id, typeSel.value, CONFIG?.mixMin);
+    warn.className = `validation ${m.ok ? "ok" : "warn"}`;
+    warn.replaceChildren(icon(m.ok ? "check" : "warn"), m.ok ? "Mix stays valid (3/3/2)"
+      : `This breaks the 3/3/2 mix: short of ${Object.entries(m.short).map(([k, v]) => `${TYPE_LABEL[k]} by ${v}`).join(", ")}. The checklist will show a Mix failure.`);
+  };
+  typeSel.addEventListener("change", syncWarn);
+  syncWarn();
+  const close = () => { pop.remove(); cardEl.querySelector(".regen-btn")?.focus(); };
+  const pop = h("div", { class: "regen-pop", role: "dialog", "aria-label": `Regenerate question ${q.id}` },
+    h("label", { for: `reason-${q.id}`, class: "small" }, h("strong", {}, "Reason"), " (optional)"), reason,
+    h("div", { class: "chips" }, quick),
+    h("label", { for: `type-${q.id}`, class: "small" }, h("strong", {}, "Question type")), typeSel, warn,
+    h("p", { class: "muted small" }, "Makes 2 AI calls (new question + Judge re-check of all 10). Other questions stay as they are."),
+    h("div", { class: "actions-row" },
+      h("button", { class: "btn primary small", type: "button", onclick: () => { pop.remove(); doRegenerate(entry, result, q, { reason: reason.value, type: typeSel.value }); } },
+        icon("refresh"), "Regenerate"),
+      h("button", { class: "btn small", type: "button", onclick: close }, "Cancel")));
+  pop.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+  cardEl.querySelector(".qtop").after(pop);
+  reason.focus();
+}
+
+function actionsBar(result, jd, entry = null) {
   const base = `interview-questions-${slug(result.role_title)}-${result.promptVersion}`;
+  const nLocked = entry ? lockedIds(result.questions).length : 0;
   return h("div", { class: "toolbar no-print" },
     h("button", { class: "btn small", type: "button", onclick: async () => toast(await copyText(asPlainText(result)) ? "Copied all 10 questions" : "Copy failed", "") }, icon("copy"), "Copy all"),
     h("button", { class: "btn small", type: "button", onclick: () => { download(`${base}.md`, toMarkdown(result), "text/markdown"); toast("Markdown downloaded"); } }, icon("md"), "Markdown"),
@@ -203,37 +358,71 @@ function actionsBar(result, jd) {
       try { download(`${base}.docx`, await api.downloadWord(result)); toast("Word file downloaded"); } catch (e) { toast(e.message, "bad"); }
     } }, icon("word"), "Word"),
     h("button", { class: "btn small", type: "button", onclick: () => window.print() }, icon("print"), "Print / PDF"),
-    jd ? h("button", { class: "btn small", type: "button", onclick: () => { els.jd.value = jd; updateCount(); els.version.value = result.promptVersion; els.compare.checked = false; els.compare.dispatchEvent(new Event("change")); run(jd, "single"); } }, icon("refresh"), "Regenerate") : null);
+    jd ? h("button", { class: "btn small", type: "button", disabled: view.busyId != null || null,
+      title: nLocked ? `Replaces the ${result.questions.length - nLocked} unlocked question(s); keeps ${nLocked} locked` : "Runs the full pipeline again",
+      onclick: () => {
+        if (entry && nLocked) { doRegenerateUnlocked(entry, result); return; }
+        els.jd.value = jd; updateCount(); els.version.value = result.promptVersion; els.compare.checked = false;
+        els.compare.dispatchEvent(new Event("change")); run(jd, "single");
+      } }, icon("refresh"), nLocked ? `Regenerate all (keep ${nLocked} locked)` : "Regenerate all") : null);
 }
 
 function renderSingle(entry, result) {
   const pane = jdPane(entry.jd);
   let activeLink = null;
+  let cards = [];
+  // Two-way highlighting: requirement chip -> JD phrase + linked cards; card link -> JD phrase + requirement chips.
+  const coverage = coveragePanel(result, {
+    onReq: (req) => {
+      cards.forEach((c, i) => c.classList.toggle("req-hl", !!req && (result.questions[i].requirement_ids || []).includes(req.id)));
+      if (req) pane.highlight(req.text); else pane.clear();
+    },
+  });
   const onLink = (phrase, btn) => {
     activeLink?.classList.remove("active");
     activeLink = btn; btn.classList.add("active");
     pane.highlight(phrase);
+    const card = btn.closest(".qcard");
+    const q = result.questions.find((x) => String(x.id) === card?.dataset.qid);
+    coverage.highlight(q?.requirement_ids || []);
   };
   const onCopy = async (q) => toast(await copyText(questionText(q)) ? `Copied question ${q.id}` : "Copy failed");
-  const cards = result.questions.map((q) => questionCard(q, { onLink, onCopy }));
+  const onRegen = (q, cardEl) => openRegenPopover(entry, result, q, cardEl);
+  const onLock = (q) => {
+    const next = toggleLock(result, q.id);
+    commitResult(entry, next);
+    toast(next.questions.find((x) => x.id === q.id).locked ? `Question ${q.id} locked: Regenerate all will keep it` : `Question ${q.id} unlocked`);
+  };
+  cards = result.questions.map((q) => {
+    const card = questionCard(q, { onLink, onCopy, onRegen, onLock, onUndo: () => doUndo(entry), canUndo: canUndo(edits, q.id),
+      regenDisabled: view.busyId != null });
+    if (view.busyId === q.id || (view.busyId === "all" && !q.locked)) {
+      card.classList.add("busy");
+      card.setAttribute("aria-busy", "true");
+      card.append(h("div", { class: "card-spinner", role: "status" }, h("span", { class: "spin", "aria-hidden": "true" }), "Regenerating…"));
+    }
+    if (view.flash.includes(q.id)) card.classList.add("swap-in");
+    return card;
+  });
+  view.flash = [];
   const list = h("div", { class: "qlist" }, cards);
   const emptyFilter = h("div", { class: "card pad empty", hidden: true }, h("p", {}, "No questions match this filter."),
     h("p", { class: "muted small" }, "Try “All”, or switch off “Show only issues”."));
 
-  // Filters: by type, plus "only issues". Applied by hiding cards (no re-render, so open/closed notes are kept).
-  let type = "all";
-  const onlyIssues = h("input", { type: "checkbox", id: "only-issues" });
+  // Filters: by type, plus "only issues". Applied by hiding cards; state lives in `view` so edits keep it.
+  const onlyIssues = h("input", { type: "checkbox", id: "only-issues", checked: view.onlyIssues || null });
   const counts = result.mix;
   const filterBtns = [["all", `All (${result.questions.length})`], ["role_skill", `Role-skill (${counts.role_skill})`],
     ["behavioural", `Behavioural (${counts.behavioural})`], ["situational", `Situational (${counts.situational})`]]
-    .map(([k, lbl]) => h("button", { class: `filter t-${k}`, type: "button", "aria-pressed": String(k === "all"),
-      onclick: (e) => { type = k; filterBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget))); apply(); } },
+    .map(([k, lbl]) => h("button", { class: `filter t-${k}`, type: "button", "aria-pressed": String(k === view.type),
+      onclick: (e) => { view.type = k; filterBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget))); apply(); } },
       k !== "all" ? h("span", { class: `swatch sw-${k}`, "aria-hidden": "true" }) : null, lbl));
   function apply() {
     let shown = 0;
+    view.onlyIssues = onlyIssues.checked;
     result.questions.forEach((q, i) => {
       const hasIssue = (q.issues || []).some((x) => !x.advisory);
-      const vis = (type === "all" || q.type === type) && (!onlyIssues.checked || hasIssue);
+      const vis = (view.type === "all" || q.type === view.type) && (!onlyIssues.checked || hasIssue);
       cards[i].hidden = !vis;
       shown += vis;
     });
@@ -241,12 +430,17 @@ function renderSingle(entry, result) {
   }
   onlyIssues.addEventListener("change", apply);
   const nIssues = result.questions.filter((q) => (q.issues || []).some((x) => !x.advisory)).length;
+  const y = window.scrollY;   // keep the reader's place when re-rendering after an edit
 
+  // After the first render, only cards that just changed animate (the rest stay still while you work).
+  els.results.classList.toggle("static", view.rerender);
+  view.rerender = true;
   els.results.replaceChildren(
     h("section", { class: "card pad result-head" },
       h("div", {}, h("h2", {}, `Interview kit: ${result.role_title || "Role"}`), metaPills(result)),
-      actionsBar(result, entry.jd)),
+      actionsBar(result, entry.jd, entry)),
     scorecard(result, CONFIG?.mixMin),
+    coverage.el,
     warningsBlock(result),
     unclearPanel(result),
     h("section", { class: "qa-layout", "aria-label": "Questions" },
@@ -256,10 +450,13 @@ function renderSingle(entry, result) {
           h("label", { class: "toggle", for: "only-issues" }, onlyIssues, `Show only issues (${nIssues})`)),
         list, emptyFilter),
       pane.el));
+  apply();
+  window.scrollTo({ top: y });
 }
 
 // ---------- compare ----------
 function renderCompare(entry, errors, retry) {
+  els.results.classList.remove("static");
   const order = ["v1", "final"];
   const cols = order.map((k) => {
     const r = entry.results[k];
@@ -268,6 +465,7 @@ function renderCompare(entry, errors, retry) {
       h("div", { class: "card pad" }, h("div", { class: "col-title" }, h("span", {}, r.promptLabel)), metaPills(r),
         h("div", { style: null }, actionsBar(r, null))),
       scorecard(r, CONFIG?.mixMin),
+      coveragePanel(r).el,
       warningsBlock(r),
       unclearPanel(r),
       h("div", { class: "qlist" }, r.questions.map((q) => questionCard(q, { compact: true }))));
@@ -285,6 +483,7 @@ function renderCompare(entry, errors, retry) {
 function openHistory() {
   historyDrawer(loadHistory(), {
     onOpen: (e) => {
+      resetEdits();
       current = e;
       els.jd.value = e.jd; updateCount();
       show(e);

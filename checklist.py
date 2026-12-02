@@ -296,3 +296,20 @@ def per_question_issues(questions: list[dict], checklist: dict) -> dict[int, lis
                         out[qid].append({"check": c["key"], "label": c["short"], "source": src, "reason": i.get("reason", ""),
                                          "advisory": src.endswith("(advisory)")})
     return out
+
+
+def mix_after_change(questions: list[dict], changes: dict[int, str]) -> dict:
+    """Mix counts if question ids in `changes` take the given types. Used to warn before a regenerate breaks 3/3/2."""
+    mix = {"role_skill": 0, "behavioural": 0, "situational": 0, "unknown": 0}
+    for q in questions:
+        t = changes.get(q["id"], q.get("type"))
+        mix[t if t in mix else "unknown"] += 1
+    short = {k: v - mix[k] for k, v in MIX_MIN.items() if mix[k] < v}
+    return {"ok": not short, "mix": mix, "short": short}
+
+
+def regressions(previous_passed: dict | None, checklist: dict) -> list[str]:
+    """Checks that passed before an edit and fail after it."""
+    if not previous_passed:
+        return []
+    return [c["key"] for c in checklist["checks"] if previous_passed.get(c["key"]) is True and not c["pass"]]

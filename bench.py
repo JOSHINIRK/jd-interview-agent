@@ -41,25 +41,29 @@ def main(versions, runs=1, sample_ids=None, auto_repair=True):
                 try:
                     res = pipe.run(load(s["id"]), v, auto_repair=auto_repair)
                     cl = res["checklist"]
+                    cov = res.get("coverage") or {}
                     row.update(marks=[c["pass"] for c in cl["checks"]], passed=cl["pass"], score=cl["score"],
-                               attempts=res["attempts"], first_pass=res["history"][0]["pass"], error=None)
+                               attempts=res["attempts"], first_pass=res["history"][0]["pass"], error=None,
+                               coverage=cov.get("percent") if cov.get("available") else None)
                     (out_dir / "outputs" / f"{v}_{s['id']}_run{k}.json").write_text(
                         json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
                 except (InputError, AIError) as e:   # keep going; errors are part of the results
-                    row.update(marks=[False] * len(CHECKS), passed=False, score=0, attempts=0, first_pass=False, error=str(e))
+                    row.update(marks=[False] * len(CHECKS), passed=False, score=0, attempts=0, first_pass=False, error=str(e),
+                               coverage=None)
                 row["pass"] = row["passed"]
                 rows.append(row)
                 print(f"   -> {'ERROR ' + row['error'] if row['error'] else ('PASS' if row['passed'] else 'FAIL')}"
                       f" score {row['score']}/{len(CHECKS)} attempts {row['attempts']}", flush=True)
 
-    header = ["JD", "Version", "Run"] + [c["label"] for c in CHECKS] + ["Score", "Overall", "Attempts", "Passed on attempt 1", "Error"]
+    header = ["JD", "Version", "Run"] + [c["label"] for c in CHECKS] + ["Score", "Overall", "Attempts", "Passed on attempt 1", "Coverage %", "Error"]
     with open(out_dir / "results.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(header)
         for r in rows:
             w.writerow([r["jd"], r["version"], r["run"]] + ["PASS" if m else "FAIL" for m in r["marks"]]
                        + [f"{r['score']}/{len(CHECKS)}", "ERROR" if r["error"] else ("PASS" if r["passed"] else "FAIL"),
-                          r["attempts"], "yes" if r["first_pass"] else "no", r["error"] or ""])
+                          r["attempts"], "yes" if r["first_pass"] else "no",
+                          "n/a" if r["coverage"] is None else r["coverage"], r["error"] or ""])
     md = ["| JD | Version | Run | " + " | ".join(c["short"] for c in CHECKS) + " | Score | Overall | Attempts |",
           "|---|---|---|" + "---|" * len(CHECKS) + "---|---|---|"]
     for r in rows:

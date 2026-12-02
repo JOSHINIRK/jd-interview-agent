@@ -23,6 +23,7 @@ from flask import Flask, Response, jsonify, request, send_file, send_from_direct
 import config
 from ai_client import AIError
 from checklist import CHECKS, MIX_MIN, RULES, code_checks
+from consistency import DEFAULT_RUNS, MAX_RUNS, MIN_RUNS, run_consistency
 from interview_agent import InputError, Pipeline, validate_jd
 from jd_files import ALLOWED, FileError, extract_text
 from samples import SAMPLES_DIR, load as load_sample, manifest
@@ -55,16 +56,17 @@ class RateLimiter:
         self.hits: dict[str, deque] = defaultdict(deque)
         self.lock = threading.Lock()
 
-    def check(self, key: str) -> int:
-        """Returns 0 if allowed, otherwise the seconds to wait."""
+    def check(self, key: str, cost: int = 1) -> int:
+        """Returns 0 if allowed, otherwise the seconds to wait. `cost` = pipeline runs this request will make."""
+        cost = max(1, min(cost, self.per_minute))
         now = time.monotonic()
         with self.lock:
             q = self.hits[key]
             while q and now - q[0] > 60:
                 q.popleft()
-            if len(q) >= self.per_minute:
-                return int(60 - (now - q[0])) + 1
-            q.append(now)
+            if len(q) + cost > self.per_minute:
+                return int(60 - (now - q[0])) + 1 if q else 1
+            q.extend([now] * cost)
             return 0
 
 
@@ -121,7 +123,8 @@ def api_config():
         "model": settings.model, "judgeModel": settings.judge_model,
         "keySet": settings.key_set,
         "limits": {"minChars": settings.min_jd_chars, "maxChars": settings.max_jd_chars,
-                   "timeoutS": settings.timeout_s, "perMinute": settings.rate_limit_per_min},
+                   "timeoutS": settings.timeout_s, "perMinute": settings.rate_limit_per_min,
+                   "consistencyRuns": {"min": MIN_RUNS, "max": MAX_RUNS, "default": DEFAULT_RUNS}},
         "samples": manifest(),
         "upload": {"types": list(ALLOWED), "maxMb": MAX_UPLOAD_MB},
     })
@@ -142,24 +145,34 @@ def read_generate_request():
     return {"jd": jd, "version": version, "auto_repair": data.get("autoRepair", True) is not False}
 
 
+def rate_limited(cost: int = 1):
+    """None if allowed, else a 429 response."""
+    wait = limiter.check(request.remote_addr or "local", cost)
+    if not wait:
+        return None
+    r = err(f"Too many requests. Please wait {wait} seconds and try again.", 429, "RATE_LIMITED", retryAfter=wait)
+    r[0].headers["Retry-After"] = str(wait)
+    return r
+
+
 def precheck():
     """Rate limit + input validation. Returns (args, None) or (None, error response)."""
-    wait = limiter.check(request.remote_addr or "local")
-    if wait:
-        r = err(f"Too many requests. Please wait {wait} seconds and try again.", 429, "RATE_LIMITED", retryAfter=wait)
-        r[0].headers["Retry-After"] = str(wait)
-        return None, r
+    limited = rate_limited()
+    if limited:
+        return None, limited
     try:
         return read_generate_request(), None
     except InputError as e:
         return None, err(str(e), e.status, e.code)
 
 
-def run_safely(args, on_event=None):
-    """Run the pipeline; returns (body, status). Unexpected errors are logged, never echoed to the browser."""
+def run_safely(args, on_event=None, fn=None):
+    """Run the pipeline (or `fn`); returns (body, status). Unexpected errors are logged, never echoed to the browser."""
     if not _run_slots.acquire(blocking=False):
         return {"error": "The server is busy with other requests. Try again in a few seconds.", "code": "BUSY"}, 503
     try:
+        if fn is not None:
+            return fn(), 200
         return get_pipeline().run(args["jd"], args["version"], args["auto_repair"], on_event=on_event), 200
     except InputError as e:
         return {"error": str(e), "code": e.code}, e.status
@@ -198,6 +211,111 @@ def generate_stream():
     def stream():
         while (item := events.get()) is not None:
             yield json.dumps(item, ensure_ascii=False) + "\n"
+
+    return Response(stream_with_context(stream()), mimetype="application/x-ndjson",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ---------- regenerate ----------
+def read_regen_request(data: dict) -> dict:
+    if not isinstance(data, dict):
+        raise InputError("Send JSON.", "BAD_JSON")
+    version = str(data.get("promptVersion") or config.default_version())
+    if version not in config.selectable_versions():
+        raise InputError(f"Unknown prompt version '{version}'.", "BAD_VERSION")
+    questions = data.get("questions")
+    if not isinstance(questions, list) or not questions or len(questions) > 20:
+        raise InputError("Send the current questions (a list).", "BAD_QUESTIONS")
+    if not settings.key_set:
+        raise InputError("No OpenAI API key on the server. Add OPENAI_API_KEY to .env and restart.", "NO_KEY", 500)
+    reqs = data.get("requirements")
+    prev = data.get("previousPassed")
+    return {"jd": validate_jd(data.get("jd"), settings), "version": version, "questions": questions,
+            "unclear": data.get("unclear_requirements") if isinstance(data.get("unclear_requirements"), list) else [],
+            "requirements": reqs if isinstance(reqs, list) else None,
+            "previous_passed": prev if isinstance(prev, dict) else None,
+            "reason": str(data.get("reason") or "")[:300]}
+
+
+@app.post("/api/regenerate-question")
+def regenerate_question():
+    """Replace ONE question: {jd, promptVersion, questions, targetId, reason?, type?, requirements?, previousPassed?}."""
+    limited = rate_limited()
+    if limited:
+        return limited
+    data = request.get_json(silent=True)
+    try:
+        a = read_regen_request(data)
+        target = int(data.get("targetId"))
+    except InputError as e:
+        return err(str(e), e.status, e.code)
+    except (TypeError, ValueError):
+        return err("targetId must be a question number.", 400, "BAD_TARGET")
+    new_type = data.get("type")
+    types = {target: new_type} if new_type and new_type != "keep" else None
+    body, status = run_safely(None, fn=lambda: get_pipeline().regenerate(
+        a["jd"], a["version"], a["questions"], [target], types=types, reason=a["reason"], unclear=a["unclear"],
+        requirements=a["requirements"], previous_passed=a["previous_passed"]))
+    return jsonify(body), status
+
+
+@app.post("/api/regenerate-unlocked")
+def regenerate_unlocked():
+    """'Regenerate all' that keeps locked questions: {jd, promptVersion, questions, lockedIds, ...}."""
+    limited = rate_limited()
+    if limited:
+        return limited
+    data = request.get_json(silent=True)
+    try:
+        a = read_regen_request(data)
+    except InputError as e:
+        return err(str(e), e.status, e.code)
+    locked = {int(x) for x in (data.get("lockedIds") or []) if str(x).isdigit()}
+    targets = [i for i in range(1, len(a["questions"]) + 1) if i not in locked]
+    if not targets:
+        return err("Every question is locked. Unlock at least one to regenerate.", 400, "ALL_LOCKED")
+    body, status = run_safely(None, fn=lambda: get_pipeline().regenerate(
+        a["jd"], a["version"], a["questions"], targets, reason=a["reason"], unclear=a["unclear"],
+        requirements=a["requirements"], previous_passed=a["previous_passed"]))
+    return jsonify(body), status
+
+
+# ---------- consistency test ----------
+@app.post("/api/consistency")
+def consistency():
+    """Run the SAME JD N times: {jd, promptVersion, runs (2-10, default 5), autoRepair?}. Streams NDJSON:
+    run_start / progress / run_done events, then {"type": "summary", ...} or {"type": "error", ...}."""
+    data = request.get_json(silent=True)
+    try:
+        args = read_generate_request()
+        runs = int((data or {}).get("runs") or DEFAULT_RUNS)
+    except InputError as e:
+        return err(str(e), e.status, e.code)
+    except (TypeError, ValueError):
+        return err("runs must be a number.", 400, "BAD_RUNS")
+    if not MIN_RUNS <= runs <= MAX_RUNS:
+        return err(f"runs must be between {MIN_RUNS} and {MAX_RUNS}.", 400, "BAD_RUNS")
+    limited = rate_limited(cost=runs)      # each run is a full pipeline, so it costs `runs` requests
+    if limited:
+        return limited
+    events = queue.Queue()
+    cancelled = threading.Event()
+
+    def worker():
+        body, status = run_safely(None, fn=lambda: run_consistency(
+            get_pipeline(), args["jd"], args["version"], runs, on_event=events.put, cancelled=cancelled,
+            auto_repair=args["auto_repair"]))
+        events.put({"type": "summary", **body} if status == 200 else {"type": "error", "status": status, **body})
+        events.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def stream():
+        try:
+            while (item := events.get()) is not None:
+                yield json.dumps(item, ensure_ascii=False) + "\n"
+        finally:
+            cancelled.set()     # browser closed or pressed Stop: finish the current run, then stop (no wasted calls)
 
     return Response(stream_with_context(stream()), mimetype="application/x-ndjson",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
