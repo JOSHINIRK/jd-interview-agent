@@ -1,86 +1,111 @@
-# JD Interview Agent (OpenAI + Python)
+# JD → Interview Questions Assistant
 
-Paste or upload a job description and the agent writes **10 interview questions**, each with what a good answer looks like.
-Every question is linked to the job description and checked against a 7-point checklist.
+Paste a job description (JD) and get **exactly 10 interview questions**, each with **what a good answer looks like**.
+Every question is linked to a phrase quoted from the JD. Every output is scored on a 6-point checklist by **code**
+and by an independent **AI Judge**. Vague requirements are **flagged, not guessed**. Failures are **shown, never hidden**.
 
-> Open the app through the server (step 3 below). Double-clicking `static/index.html` does not work: the page needs the Python server for its styles, script and data.
+> Screenshots: _add yours here_ (e.g. `docs/screenshot-result.png`, `docs/screenshot-compare.png`, `docs/screenshot-evaluate.png`)
 
-## How the agent works
+## How it works
 
-1. **Draft**: the OpenAI model writes 10 questions (structured JSON output).
-2. **Check**: Python runs the 7-point checklist on the draft.
-3. **Revise** (v3 only, up to 2 rounds): the agent works out exactly which questions failed and asks the model to rewrite
-   **only those**, with precise feedback: which JD line to copy for the link, which JD terms to use in the note, which
-   question type is needed for the mix. Passing questions are kept unchanged in code, so a fix can't break them.
-4. **AI review** (optional checkbox): a second model call flags questions that mention a requirement without really
-   testing it, and questions that ask the same thing in different words. Advisory only: it never changes PASS/FAIL.
+```
+Browser (HTML/CSS/vanilla JS)
+  └─ POST /api/generate {jd, promptVersion}      (or /api/generate/stream for live progress)
+Flask backend (API key stays here, in .env)
+  1. Validate input        empty / < 150 chars / > 15,000 chars → clear error, no AI call
+  2. GENERATOR  → strict JSON, validated against a schema (one retry if parsing fails)
+  3. CODE CHECKS (no AI)   count · mix · link exists · duplicates · banned topics · generic notes
+  4. JUDGE      → a separate AI call with its own prompt, strict JSON
+  5. Any check failed?     ONE repair call to the Generator with the exact failure list, then 3–4 again
+  6. Return                questions + checklist (code + judge) + unclear requirements + attempt count
+```
 
-## The 7 checks
+| Check | Code (deterministic) | Judge (AI) | Final |
+|---|---|---|---|
+| Exactly 10 questions | count | not used | code |
+| All linked to the JD | phrase in JD (exact or ≥80% words), and not a phrase flagged as unclear | genuinely about it? | both must pass |
+| No duplicates | Jaccard similarity > 0.6 | same thing, different words? | both must pass |
+| Mix (≥3 role-skill, ≥3 behavioural, ≥2 situational) | counts `type` | type labels correct? *(advisory)* | code |
+| Specific good-answer notes | ≥8 words, not only generic praise | concrete & observable? | both must pass |
+| No inappropriate questions | keyword safety net (age, family, religion, caste, health, nationality…) | personal topics / skills not in JD? | both must pass |
 
-| Check | Rule |
+When code and Judge disagree, the UI shows both verdicts. If the Judge call fails, code checks are used and a warning says so.
+
+## Setup
+
+Requires Python 3.10+.
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env        # Windows: copy .env.example .env
+# edit .env: set OPENAI_API_KEY (and optionally OPENAI_MODEL, OPENAI_TEMPERATURE, OPENAI_MAX_OUTPUT_TOKENS)
+python app.py
+```
+
+Open **http://127.0.0.1:5000**. Keep the terminal open (Ctrl+C stops the server).
+
+| `.env` setting | Default | Meaning |
+|---|---|---|
+| `OPENAI_API_KEY` | (required) | Read only by the server, never sent to the browser |
+| `OPENAI_MODEL` | `gpt-5.4-mini` | Generator model |
+| `OPENAI_JUDGE_MODEL` | same as above | Judge model |
+| `OPENAI_TEMPERATURE` | blank (not sent) | Some models reject it; if rejected it is dropped automatically |
+| `OPENAI_MAX_OUTPUT_TOKENS` | 8000 | Per call |
+| `AI_TIMEOUT_SECONDS` | 60 | Per AI call |
+| `RATE_LIMIT_PER_MINUTE` | 12 | Generate requests per client IP |
+| `MIN_JD_CHARS` / `MAX_JD_CHARS` | 150 / 15000 | Input limits |
+
+## Using it
+
+- **Sample chips** load `/samples/*.txt`. These currently hold condensed public JDs; **replace them with your own public JDs**
+  (lines starting with `#!` are notes and are ignored).
+- **Prompt menu**: V1 (original) or Final. **Compare mode** runs both on the same JD side by side.
+- **Ctrl/Cmd + Enter** generates. Hover or click **"Linked to"** to highlight the phrase in the JD preview.
+- Filter by type, or **Show only issues**. Export: copy all, Markdown, CSV, Word, Print / Save as PDF.
+- **History** keeps the last 10 runs in your browser (localStorage).
+
+## Batch evaluation (results table)
+
+Open **http://127.0.0.1:5000/evaluate.html**, choose JDs and versions, press **Run evaluation**, then **Export CSV**.
+Each cell is the real result of that run. "1st try" shows whether attempt 1 passed before auto-repair.
+
+Command-line equivalent (saves to `results/`, git-ignored):
+
+```bash
+python bench.py v1 final            # every sample, both versions
+python bench.py final --runs 3      # pass rate over 3 runs
+python bench.py v1 final --no-repair
+```
+
+## Tests
+
+```bash
+python -m pytest                     # free: no AI calls (fake client + fixture files)
+python tests/run_edge_cases.py --base http://127.0.0.1:5000   # real AI calls: empty, short, long, recipe, injection, vague, non-tech
+```
+
+See [TESTING.md](TESTING.md) for recorded results, failures included.
+
+## Project layout
+
+| Path | What |
 |---|---|
-| Exactly 10 questions | Exactly 10 |
-| Linked to the JD | Each `linked_to` phrase is in the JD word for word, or 70% of its key words are (any word form) |
-| No duplicates | No two questions share 50% or more of their key words |
-| Mix | At least 3 Role skill, 3 Behavioural, 2 Situational |
-| Specific notes | Each note is 15+ words and uses 2+ JD key words (any word form: solution/solutions) |
-| Fair | No personal topics in the question **or** the note: age, family plans, religion, caste, health, appearance, salary history, native place… |
-| Unclear requirements quote the JD | Every flagged item quotes JD words; the vague sample must get 2+ flags |
+| `app.py` | Flask server: routes, input checks, rate limit, security headers |
+| `interview_agent.py` | The pipeline: generate → checks → judge → one repair |
+| `ai_client.py` | The only OpenAI caller: JSON mode, schema validation, one retry, timeouts, safe errors |
+| `schemas.py` | Generator and Judge JSON schemas (pydantic) |
+| `checklist.py` | Deterministic checks, merge with Judge, failure report |
+| `config.py` | Settings from `.env`; loads prompt files |
+| `prompts/` | Versioned prompts (`versions.json` is the registry). See [PROMPT_LOG.md](PROMPT_LOG.md) |
+| `samples/` | Sample JDs for the chips and the batch page |
+| `static/` | `index.html`, `evaluate.html`, `css/styles.css`, `js/{app,api,render,storage,export,evaluate,theme}.js` |
+| `bench.py`, `word_export.py`, `jd_files.py`, `samples.py` | CLI results table, Word export, file upload, sample loader |
+| `tests/` | Unit/API tests, `fixtures/` (incl. deliberately bad outputs), `edge_cases/` |
 
-## Files
+## Security notes
 
-| File | What it does |
-|---|---|
-| `interview_agent.py` | The agent: prompt versions v1, v2, v3, the draft → check → targeted revise loop, and the AI review |
-| `checklist.py` | The 7 checks, plus the revision planner that decides which questions to rewrite |
-| `samples.py` | The 6 sample job descriptions (5 public + 1 clear JD that should pass) |
-| `jd_files.py` | Reads JD text from uploaded PDF, Word (.docx) or .txt files |
-| `app.py` | Flask web server (API + serves the web page) |
-| `static/` | Front end: `index.html`, `style.css`, `app.js` |
-| `word_export.py` | Word (.docx) downloads |
-| `bench.py` | Runs versions on the sample JDs several times and saves pass rates |
-| `tests/` | Automatic tests (no OpenAI calls, no cost) |
-
-## Run it
-
-1. Install packages (one time):
-   ```
-   pip install -r requirements.txt
-   ```
-2. Copy `.env.example` to `.env` and put your OpenAI API key in it:
-   ```
-   OPENAI_API_KEY=sk-...
-   OPENAI_MODEL=gpt-5.4-mini
-   ```
-3. Start the app:
-   ```
-   python app.py
-   ```
-4. Open **http://127.0.0.1:5000** in your browser. Keep the terminal open while you use it (Ctrl+C stops it).
-
-## Using the web page
-
-- **Start from** a sample, paste a JD, or **upload / drag in** a PDF, Word or .txt file.
-- Press **Generate** (or Ctrl+Enter). You see each agent step live: draft, check, which questions each revision rewrote.
-- On the result: filter by type or **Needs attention**, **Show in JD** highlights the linked phrase in the JD box,
-  **Edit** any question and the checklist re-runs on your change, **Download as Word**, **Copy all** or **Print**.
-- Theme button (top right): Auto / Light / Dark.
-
-## Run the tests
-
-```
-python -m pytest
-```
-Covers every check, the fairness patterns (including normal job words that must *not* be flagged), the revision
-planner, the agent loop (with a fake OpenAI client) and every API endpoint. Free and takes a few seconds.
-
-## Make the results table (pass rates)
-
-```
-python bench.py                 # v1 and v3, 3 runs per JD
-python bench.py v1 v2 v3 --runs 5
-python bench.py v3 --jd jd2     # only the Business Analyst JD
-```
-The model answers differently every run, so each JD runs several times and the table shows a pass rate.
-Saves `results/results.docx`, `results/results.csv`, `results/results.md`, and every raw output in
-`results/outputs/`, failures included.
+- API key only in `.env` (git-ignored). `/api/config` exposes no secrets.
+- JD is wrapped in `<jd>` tags and treated as data. Copies of the tag inside the JD are neutralised.
+- AI output is never inserted with `innerHTML`. A strict Content-Security-Policy allows scripts from this site only.
+- Rate limit, concurrency cap, input limits, 60 s timeouts. Unexpected errors are logged on the server, not shown to the browser.
+- CSV exports guard against spreadsheet formula injection.

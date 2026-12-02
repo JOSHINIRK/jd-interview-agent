@@ -1,0 +1,22 @@
+[
+  {
+    "id": "clear",
+    "label": "Clear JD",
+    "file": "clear.txt"
+  },
+  {
+    "id": "vague",
+    "label": "Vague JD",
+    "file": "vague.txt"
+  },
+  {
+    "id": "technical",
+    "label": "Technical JD",
+    "file": "technical.txt"
+  },
+  {
+    "id": "non_technical",
+    "label": "Non-technical JD",
+    "file": "non_technical.txt"
+  }
+]

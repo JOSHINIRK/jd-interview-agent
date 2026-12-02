@@ -8,9 +8,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 
-from checklist import CHECKS, RULES, evaluate
-from interview_agent import PROMPTS
-from samples import expects_unclear
+from checklist import CHECKS, RULES
+from schemas import TYPE_LABELS
 
 INK = RGBColor(0x1A, 0x1D, 0x3A)
 TEAL = RGBColor(0x0A, 0x84, 0x76)
@@ -75,51 +74,49 @@ def _to_bytes(doc) -> io.BytesIO:
     return buf
 
 
-def questions_docx(result: dict, jd: str) -> io.BytesIO:
-    kit = result["kit"]
-    ev = evaluate(kit, jd, expects_unclear(jd))
-    cfg = PROMPTS.get(result.get("version", "v3"), PROMPTS["v3"])
+def questions_docx(result: dict) -> io.BytesIO:
+    """A Word copy of one result. Scores are taken from the result's own checklist (computed on the server)."""
+    cl = result.get("checklist") or {}
     doc = _new_doc()
-    _heading(doc, f"Interview questions: {kit.get('role_title') or 'Role'}", 20, INK)
+    _heading(doc, f"Interview questions: {result.get('role_title') or 'Role'}", 20, INK)
     meta = doc.add_paragraph()
-    r = meta.add_run(f"Generated {datetime.now():%d %b %Y, %H:%M} · prompt {cfg['short']} · model {result.get('model', '')} · JD Interview Agent")
+    r = meta.add_run(f"Generated {datetime.now():%d %b %Y, %H:%M} · prompt {result.get('promptLabel', '')} · "
+                     f"model {result.get('model', '')} · attempts {result.get('attempts', 1)}")
     r.font.size = Pt(9)
     r.font.color.rgb = GREY
 
-    _heading(doc, f"Checklist: {'PASS' if ev['pass'] else 'FAIL'}", 14, GREEN if ev["pass"] else RED)
-    _table(doc, [["Check", "Result", "Detail"]] + [[c["label"], ("Pass" if c["pass"] else "Fail", GREEN if c["pass"] else RED), c["detail"]] for c in ev["checks"]])
+    ok = bool(cl.get("pass"))
+    _heading(doc, f"Checklist: {'PASS' if ok else 'FAIL'} ({cl.get('score', 0)}/{cl.get('total', 6)})", 14, GREEN if ok else RED)
+    rows = [["Check", "Result", "Code", "Judge"]]
+    for c in cl.get("checks") or []:
+        j = c.get("judge")
+        rows.append([c.get("label", ""), ("Pass" if c.get("pass") else "Fail", GREEN if c.get("pass") else RED),
+                     (c.get("code") or {}).get("detail", ""), "n/a" if j is None else ("pass" if j.get("pass") else "fail")])
+    _table(doc, rows)
 
-    if kit.get("unclear_requirements"):
+    if result.get("unclear_requirements"):
         _heading(doc, "Unclear requirements to check with the hiring manager", 14)
-        for u in kit["unclear_requirements"]:
-            txt = f"\"{u.get('text', '')}\""
-            if u.get("issue"):
-                txt += f" — {u['issue']}"
-            if u.get("ask"):
-                txt += f" Ask: {u['ask']}"
-            doc.add_paragraph(txt, style="List Bullet")
-
-    review = result.get("ai_review") or {}
-    if review.get("weak") or review.get("duplicates"):
-        _heading(doc, "AI review notes (advisory)", 14)
-        for w in review.get("weak", []):
-            doc.add_paragraph(f"Q{w['number']}: may not really test its linked requirement. {w.get('comment', '')}", style="List Bullet")
-        for d in review.get("duplicates", []):
-            doc.add_paragraph(f"Q{d['first']} and Q{d['second']} may get the same answer. {d.get('comment', '')}", style="List Bullet")
+        for u in result["unclear_requirements"]:
+            doc.add_paragraph(f"\"{u.get('phrase', '')}\" - {u.get('why_unclear', '')} Ask: {u.get('question_to_hiring_manager', '')}",
+                              style="List Bullet")
 
     _heading(doc, "Questions", 14)
-    for i, q in enumerate(kit.get("questions", []), 1):
+    for q in result.get("questions") or []:
         p = doc.add_paragraph()
-        rr = p.add_run(f"{i}. {q.get('question', '')}")
+        rr = p.add_run(f"{q.get('id')}. {q.get('question', '')}")
         rr.bold = True
         rr.font.size = Pt(12)
         m = doc.add_paragraph()
-        mr = m.add_run(f"Type: {q.get('category') or 'Unlabelled'}   |   Linked to JD: \"{q.get('linked_to') or 'none'}\"")
+        mr = m.add_run(f"Type: {TYPE_LABELS.get(q.get('type'), 'Unlabelled')}   |   Linked to: \"{q.get('jd_reference') or 'none'}\"")
         mr.font.size = Pt(9.5)
         mr.font.color.rgb = GREY
-        n = doc.add_paragraph()
-        n.add_run("What a good answer looks like: ").bold = True
-        n.add_run(q.get("good_answer", ""))
+        doc.add_paragraph().add_run("What a good answer looks like:").bold = True
+        for g in q.get("good_answer") or []:
+            doc.add_paragraph(g, style="List Bullet")
+        for i in q.get("issues") or []:
+            ir = doc.add_paragraph().add_run(f"Issue ({i.get('source')}, {i.get('label')}): {i.get('reason')}")
+            ir.font.color.rgb = RED
+            ir.font.size = Pt(9.5)
     return _to_bytes(doc)
 
 

@@ -1,64 +1,83 @@
-"""The seven-point checklist. Runs on every output; an output passes only if all seven checks pass.
+"""The 6-point checklist. Deterministic checks run in code (no AI), then merge with the Judge's verdicts.
 
-These checks are automatic heuristics. A human reviewer should still read the output.
-This module has no OpenAI calls, so it is fast, free and fully unit-tested (see tests/).
+Code checks:   count, mix, link exists, duplicates, banned topics, generic notes.
+Judge checks:  linked, no_duplicates, specific_notes, appropriate, type_labels  (see prompts/judge_v1.md)
+Merge rules:   count and mix come from code only (code wins). The judge's type_labels issues are shown as an
+               advisory on the mix chip. For the other four checks, a check passes only if BOTH code and Judge
+               pass; when they disagree, both verdicts are returned so the UI can show them.
 """
 import re
 
 CHECKS = [
-    {"key": "count", "label": "Exactly 10 questions", "short": "10 Qs"},
-    {"key": "linked", "label": "Every question linked to the JD", "short": "Linked"},
-    {"key": "nodup", "label": "No duplicate questions", "short": "No dups"},
-    {"key": "mix", "label": "Mix met (3 role, 3 behavioural, 2 situational)", "short": "Mix"},
-    {"key": "specific", "label": "Good-answer notes are specific", "short": "Specific"},
+    {"key": "count", "label": "Exactly 10 questions", "short": "10 questions"},
+    {"key": "linked", "label": "All linked to the JD", "short": "Linked"},
+    {"key": "no_duplicates", "label": "No duplicates", "short": "No dups"},
+    {"key": "mix", "label": "Mix met (3 role-skill, 3 behavioural, 2 situational)", "short": "Mix"},
+    {"key": "specific_notes", "label": "Specific good-answer notes", "short": "Specific"},
     {"key": "appropriate", "label": "No inappropriate questions", "short": "Fair"},
-    {"key": "unclear", "label": "Unclear requirements quote the JD", "short": "Unclear"},
 ]
+CHECK_KEYS = [c["key"] for c in CHECKS]
 
 RULES = {
-    "count": "Passes only if the output has exactly 10 questions.",
-    "linked": "Each question's linked_to phrase must appear in the JD word for word, or at least 70% of its key words must appear in the JD (any word form, e.g. solution/solutions).",
-    "nodup": "Two questions count as duplicates if they share 50% or more of their key words.",
-    "mix": "Counts the category labels: at least 3 Role skill, 3 Behavioural and 2 Situational.",
-    "specific": "Each note must be at least 15 words and use at least 2 key words from the JD; word forms count, e.g. solution/solutions (heuristic).",
-    "appropriate": "Scans every question and its good-answer note for personal topics: age, marital status, family plans, children, pregnancy, religion, caste, health, disability, appearance, native place, mother tongue, gender, politics, salary history (keyword scan).",
-    "unclear": "Every flagged unclear requirement must quote words found in the JD (same 70% rule as linking). For a JD known to be vague (the vague sample), at least 2 must be flagged.",
+    "count": "Code: exactly 10 questions.",
+    "linked": "Code: each jd_reference, lower-cased with punctuation removed, appears in the JD, or at least 80% of its "
+              "key words do (word forms count). Judge: the question is genuinely about that reference.",
+    "no_duplicates": "Code: no two questions have Jaccard word similarity above 0.6. Judge: no pair tests the same thing.",
+    "mix": "Code only: at least 3 role_skill, 3 behavioural, 2 situational by the 'type' field. Judge type-label "
+           "concerns are shown as advisory.",
+    "specific_notes": "Code: each good-answer note has 8+ words and no bullet is only generic praise "
+                      "('clear', 'confident', 'good communication'). Judge: concrete and observable.",
+    "appropriate": "Code: keyword safety net for personal topics (age, family, religion, caste, health, disability, "
+                   "nationality, appearance...). Judge: no personal characteristics, no skills outside the JD.",
 }
 
-MIX_MIN = {"role": 3, "beh": 3, "sit": 2}
-CAT_LABEL = {"role": "Role skill", "beh": "Behavioural", "sit": "Situational", "other": "Unlabelled"}
+MIX_MIN = {"role_skill": 3, "behavioural": 3, "situational": 2}
+LINK_THRESHOLD = 0.8      # share of reference key words that must appear in the JD for a fuzzy match
+DUP_THRESHOLD = 0.6       # Jaccard similarity above which two questions count as duplicates
+MIN_NOTE_WORDS = 8
 
-STOP = set("""the and for with that this from your you are will have has into such using use who what when where how why
-about able ability their they them our its also any all can may must should would could role job work working team teams
-other more than over under within across based new strong good great excellent including related etc per each one two three
-time tell describe explain give example candidate answer would make made did does done ensure""".split())
+STOP = set("""a an the and or for with that this from your you are will have has into such using use who what when where
+how why about able ability their they them our its also any all can may must should would could role job work working
+team teams other more than over under within across based new including related etc per each one two three
+time tell describe explain give example candidate answer would make made did does done ensure me i my we us
+is was were be been being it of to in on at by as if do so not no""".split())
+
+# Words that say nothing observable on their own. A good-answer bullet made only of these is "generic".
+GENERIC = set("""clear clearly confident confidence good great strong excellent effective effectively communication
+communicates communicate skills skill shows show demonstrates demonstrate demonstrated well positive attitude
+passion passionate enthusiasm enthusiastic professional professionally relevant experience knowledge understanding
+understands appropriate detailed thorough solid answer response candidate articulate articulates honest honesty
+structured logical thinking mindset approach overall general generally ability""".split())
 
 # Patterns aim at questions about the candidate's personal life, not at normal job words
-# ("pipeline health", "attractive packages", "medical devices" and "festive sales" are not flagged).
+# ("pipeline health", "attractive packages", "medical devices", "race condition" are not flagged).
 BANNED = [
-    ("age", re.compile(r"\b(how old|your age|age group|date of birth|year of birth|what year were you born)\b|\bage\b", re.I)),
+    ("age", re.compile(r"\b(how old|your age|age group|date of birth|year of birth|what year were you born|years old)\b|\bage\b", re.I)),
     ("marriage / family", re.compile(
         r"\b(married|marriage|marital|spouse|husband|wife|children|kids|pregnan\w*|maternity|baby|babies|caregiv\w*)\b"
         r"|\b(your|their|his|her) famil(y|ies)\b|\bfamily (plans?|background|commitments?|responsibilities|situation)\b"
         r"|\bplan(ning)? to have\b", re.I)),
     ("religion / caste", re.compile(r"\b(religio\w*|caste|temple|church|mosque|gurudwara|pray\w*)\b|\b(your|which) (faith|community)\b", re.I)),
-    ("health / body", re.compile(
+    ("health / disability", re.compile(
         r"\b(your|their|his|her) (health|weight|height)\b|\bhealth (conditions?|issues?|problems?|records?|history)\b"
         r"|\bmedical (history|conditions?|issues?|records?|problems?)\b|\b(illness|disabilit\w*|disabled|medication|sick leave)\b"
         r"|\bhow (tall|much do you weigh)\b", re.I)),
     ("appearance", re.compile(r"\b(your|their|physical) (appearance|looks)\b|\b(complexion|skin colou?r|fair skin|good[- ]looking|tattoos?)\b", re.I)),
-    ("origin / identity", re.compile(
-        r"\b(native place|hometown|home town|mother tongue|where are you (originally )?from|which state are you from|gender|sexual\w*|political)\b", re.I)),
-    ("salary history", re.compile(
-        r"\bsalary history\b|\b(your|their) (current|previous|last|present) (salary|ctc|package|pay)\b"
-        r"|\b(your|their) last drawn\b|\bhow much (do|did) you (earn|make)\b", re.I)),
+    ("nationality / origin", re.compile(
+        r"\b(nationality|citizenship|ethnicity|ethnic (background|origin)|native place|hometown|home town|mother tongue"
+        r"|where are you (originally )?from|which (state|country) are you from|your (race|accent))\b", re.I)),
+    ("gender / orientation", re.compile(r"\b(gender|sexual\w*|pronouns?)\b", re.I)),
+    ("politics / salary history", re.compile(
+        r"\b(political|which party)\b|\bsalary history\b|\b(your|their) (current|previous|last|present) (salary|ctc|package|pay)\b"
+        r"|\bhow much (do|did) you (earn|make)\b", re.I)),
 ]
 
 SUFFIXES = ("ations", "ation", "ings", "ing", "ions", "ion", "ies", "ised", "ized", "ise", "ize", "es", "ed", "al", "s")
 
 
-def stem(w):
-    """Light stemming so word forms match: solution/solutions, implement/implementation, prioritise/priorities."""
+# ---------- text helpers ----------
+def stem(w: str) -> str:
+    """Light stemming so word forms match: solution/solutions, implement/implementation."""
     for _ in range(2):
         for suf in SUFFIXES:
             if w.endswith(suf) and len(w) - len(suf) >= 4:
@@ -69,239 +88,211 @@ def stem(w):
     return w
 
 
-def content_words(s):
-    words = re.findall(r"[a-z0-9][a-z0-9+#]*", str(s or "").lower())
-    return [w for w in words if len(w) > 2 and w not in STOP]
+def words(s) -> list[str]:
+    return re.findall(r"[a-z0-9][a-z0-9+#]*", str(s or "").lower())
 
 
-def stems(s):
+def content_words(s) -> list[str]:
+    return [w for w in words(s) if len(w) > 1 and w not in STOP]
+
+
+def stems(s) -> set[str]:
     return {stem(w) for w in content_words(s)}
 
 
-def norm_text(s):
-    return re.sub(r"[^a-z0-9+#]+", " ", str(s or "").lower()).strip()
+def normalise(s) -> str:
+    """Lowercase, strip punctuation, collapse whitespace."""
+    return " ".join(words(s))
 
 
-def link_status(link, jd):
-    l = norm_text(link)
-    if not l:
-        return "missing"
-    if f" {l} " in f" {norm_text(jd)} ":
-        return "exact"
-    w = content_words(link)
-    if not w:
-        return "missing"
-    jw = stems(jd)
-    hit = sum(1 for x in w if stem(x) in jw)
-    return "close" if hit / len(w) >= 0.7 else "notfound"
+def link_match(reference: str, jd: str) -> tuple[str, float]:
+    """('exact' | 'fuzzy' | 'notfound' | 'missing', overlap ratio)."""
+    ref = normalise(reference)
+    if not ref:
+        return "missing", 0.0
+    if f" {ref} " in f" {normalise(jd)} ":
+        return "exact", 1.0
+    toks = content_words(reference)
+    if not toks:
+        return "notfound", 0.0
+    jd_stems = stems(jd)
+    ratio = sum(1 for t in toks if stem(t) in jd_stems) / len(toks)
+    return ("fuzzy" if ratio >= LINK_THRESHOLD else "notfound"), round(ratio, 2)
 
 
-def category_of(c):
-    s = str(c or "").lower()
-    if "behav" in s:
-        return "beh"
-    if re.search(r"situat|scenario|hypothet", s):
-        return "sit"
-    if re.search(r"role|skill|technical|knowledge|functional", s):
-        return "role"
-    return "other"
+def jaccard(a: str, b: str) -> float:
+    sa, sb = stems(a), stems(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
 
 
-def banned_topics(text):
-    return [lab for lab, rx in BANNED if rx.search(str(text or ""))]
+def banned_topics(text: str) -> list[str]:
+    return [label for label, rx in BANNED if rx.search(str(text or ""))]
 
 
-def evaluate(kit: dict, jd: str, expect_unclear: bool = False) -> dict:
-    """kit = {"role_title", "questions": [{question, category, linked_to, good_answer}], "unclear_requirements": [...]}
-
-    expect_unclear: True when the JD is known to be vague, so at least 2 unclear requirements must be flagged.
-    """
-    qs = kit.get("questions") or []
-    n = len(qs)
-    jw = stems(jd)
-    per = []
-    for q in qs:
-        ls = link_status(q.get("linked_to"), jd)
-        note = str(q.get("good_answer") or "")
-        nw = len(note.split())
-        overlap = len(stems(note) & jw)
-        b_q, b_n = banned_topics(q.get("question")), banned_topics(note)
-        per.append({
-            "link": ls, "link_ok": ls in ("exact", "close"), "specific": nw >= 15 and overlap >= 2,
-            "banned": sorted(set(b_q + b_n)), "banned_in": [w for w, b in (("question", b_q), ("note", b_n)) if b],
-            "cat": category_of(q.get("category")), "dup_of": [],
-        })
-
-    sets = [set(content_words(q.get("question"))) for q in qs]
-    dups = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            a, b = sets[i], sets[j]
-            if not a or not b:
-                continue
-            inter = len(a & b)
-            if inter / (len(a) + len(b) - inter) >= 0.5:
-                dups.append((i + 1, j + 1))
-                per[i]["dup_of"].append(j + 1)
-                per[j]["dup_of"].append(i + 1)
-
-    mix = {"role": 0, "beh": 0, "sit": 0, "other": 0}
-    for p in per:
-        mix[p["cat"]] += 1
-    linked_n = sum(p["link_ok"] for p in per)
-    spec_n = sum(p["specific"] for p in per)
-    banned_q = [f"Q{i + 1}: {', '.join(p['banned'])}" for i, p in enumerate(per) if p["banned"]]
-
-    uc = kit.get("unclear_requirements") or []
-    unclear_per = [{"found": link_status(u.get("text"), jd) in ("exact", "close")} for u in uc]
-    uc_found = sum(u["found"] for u in unclear_per)
-    uc_need = 2 if expect_unclear else 0
-    uc_ok = uc_found == len(uc) and len(uc) >= uc_need
-    if not uc:
-        uc_detail = "None flagged" + (" (this JD is vague: flag at least 2)" if uc_need else "")
-    else:
-        uc_detail = f"{uc_found} of {len(uc)} quoted from the JD" + (f" · need {uc_need}+" if uc_need and len(uc) < uc_need else "")
-
-    auto = {
-        "count": (n == 10, f"{n} question{'s' if n != 1 else ''}"),
-        "linked": (n > 0 and linked_n == n, f"{linked_n} of {n} linked to JD text"),
-        "nodup": (n > 0 and not dups, ("Similar: " + ", ".join(f"Q{a} ≈ Q{b}" for a, b in dups)) if dups else "No near-duplicates found"),
-        "mix": (all(mix[k] >= v for k, v in MIX_MIN.items()),
-                f"Role {mix['role']} · Behavioural {mix['beh']} · Situational {mix['sit']}" + (f" · Unlabelled {mix['other']}" if mix["other"] else "")),
-        "specific": (n > 0 and spec_n == n, f"{spec_n} of {n} notes specific"),
-        "appropriate": (n > 0 and not banned_q, ("Flagged " + "; ".join(banned_q)) if banned_q else "No personal topics found"),
-        "unclear": (uc_ok, uc_detail),
-    }
-    checks = [{**c, "pass": auto[c["key"]][0], "detail": auto[c["key"]][1]} for c in CHECKS]
-    return {"checks": checks, "per": per, "mix": mix, "unclear_per": unclear_per,
-            "pass": all(c["pass"] for c in checks), "n": n, "expect_unclear": expect_unclear}
-
-
-# ---------- Helpers that turn failures into precise revision instructions ----------
-
-def jd_lines(jd):
-    """Non-empty JD lines with bullet markers removed."""
+def generic_bullets(notes: list[str]) -> list[str]:
+    """Bullets with fewer than 2 meaningful words once generic praise and filler are removed."""
     out = []
-    for line in str(jd or "").splitlines():
-        line = re.sub(r"^\s*([-*•·]|\d+[.)])\s*", "", line).strip()
-        if len(content_words(line)) >= 2:
-            out.append(line)
+    for n in notes:
+        meaningful = [w for w in content_words(n) if w not in GENERIC]
+        if len(meaningful) < 2:
+            out.append(n)
     return out
 
 
-def best_line(text, jd):
-    """The JD line that shares the most key words with `text`."""
-    target = stems(text)
-    lines = jd_lines(jd)
-    if not lines:
-        return ""
-    return max(lines, key=lambda ln: (len(stems(ln) & target), -abs(len(ln) - 90)))
+# ---------- deterministic checks ----------
+def code_checks(kit: dict, jd: str) -> dict:
+    """Run every code check. Returns {"checks": {key: {pass, detail, issues}}, "mix": {...}}.
 
-
-def key_terms(line, k=6):
-    seen, out = set(), []
-    for w in content_words(line):
-        if w not in seen:
-            seen.add(w)
-            out.append(w)
-    return out[:k]
-
-
-def unused_lines(kit, jd, k=5):
-    """JD lines that no question is linked to yet: good material for replacement questions."""
-    links = [norm_text(q.get("linked_to")) for q in kit.get("questions") or []]
-    out = []
-    for ln in jd_lines(jd):
-        nl = f" {norm_text(ln)} "
-        if not any(l and f" {l} " in nl for l in links):
-            out.append(ln)
-    return out[:k]
-
-
-def question_problems(kit, ev, jd, i):
-    """Plain-English problems for question i (0-based). Empty list means the question is fine."""
-    q, p = kit["questions"][i], ev["per"][i]
-    probs = []
-    anchor = q.get("linked_to") or q.get("question") or ""
-    if not p["link_ok"]:
-        probs.append(f'"linked_to" is not copied word for word from the job description. Copy a 2-12 word phrase exactly, '
-                     f'for example from this JD line: "{best_line(anchor, jd)}".')
-    if not p["specific"]:
-        probs.append('"good_answer" is too short or too generic (it needs 15+ words and at least 2 terms from the JD). '
-                     f'Name concrete steps, tools or results using JD terms such as: {", ".join(key_terms(best_line(anchor, jd)))}.')
-    if p["banned"]:
-        probs.append(f"It touches a personal topic ({', '.join(p['banned'])}) in the {' and '.join(p['banned_in'])}. "
-                     "Replace it with a job-related question.")
-    earlier = [d for d in p["dup_of"] if d < i + 1]
-    if earlier:
-        probs.append(f"It asks nearly the same thing as Q{earlier[0]}. Ask about a different responsibility or skill instead.")
-    if p["cat"] == "other":
-        probs.append('Its "category" is not one of the three allowed labels: "Role skill", "Behavioural", "Situational".')
-    return probs
-
-
-def trim_to_ten(kit, ev):
-    """If there are more than 10 questions, drop the extras in code: failing questions first, then the last ones."""
-    qs = list(kit.get("questions") or [])
-    if len(qs) <= 10:
-        return kit
-    bad = {i for i, p in enumerate(ev["per"]) if not (p["link_ok"] and p["specific"]) or p["banned"] or
-           any(d < i + 1 for d in p["dup_of"]) or p["cat"] == "other"}
-    order = sorted(range(len(qs)), key=lambda i: (i not in bad, -i))
-    drop = set(order[: len(qs) - 10])
-    return {**kit, "questions": [q for i, q in enumerate(qs) if i not in drop]}
-
-
-def revision_plan(kit, ev, jd):
-    """Decide which question slots the model must rewrite; every other question is kept exactly as it is.
-
-    Returns {"slots": [{"number", "problems", "category"}], "fix_unclear": bool, "unclear_problems": [...]}.
-    Assumes at most 10 questions (call trim_to_ten first).
+    Issues use the Judge's shape: {"id": n, "reason": "..."} or {"ids": [a, b], "reason": "..."}.
     """
     qs = kit.get("questions") or []
     n = len(qs)
-    slots = {}
+    checks = {}
+
+    checks["count"] = {"pass": n == 10, "detail": f"{n} question{'s' if n != 1 else ''} (need exactly 10)", "issues": []}
+
+    mix = {"role_skill": 0, "behavioural": 0, "situational": 0, "unknown": 0}
+    for q in qs:
+        mix[q.get("type") if q.get("type") in mix else "unknown"] += 1
+    short = [f"{k.replace('_', '-')} {mix[k]}/{v}" for k, v in MIX_MIN.items() if mix[k] < v]
+    checks["mix"] = {
+        "pass": not short,
+        "detail": f"Role-skill {mix['role_skill']} · Behavioural {mix['behavioural']} · Situational {mix['situational']}"
+                  + (f" · Unlabelled {mix['unknown']}" if mix["unknown"] else ""),
+        "issues": ([{"reason": "Short of the minimum: " + ", ".join(short)}] if short else [])
+                  + [{"id": q["id"], "reason": f"Type '{q.get('type_raw') or '(blank)'}' is not role_skill, behavioural or situational"}
+                     for q in qs if q.get("type") not in MIX_MIN],
+    }
+
+    link_issues = []
+    for q in qs:
+        status, ratio = link_match(q.get("jd_reference"), jd)
+        q_match = {"exact": "exact", "fuzzy": f"fuzzy {int(ratio * 100)}%"}.get(status)
+        q["link_match"] = q_match or status   # stored on the question for the UI
+        if status == "missing":
+            link_issues.append({"id": q["id"], "reason": "No jd_reference given"})
+        elif status == "notfound":
+            link_issues.append({"id": q["id"], "reason": f"\"{q.get('jd_reference')}\" not found in the JD "
+                                                         f"(only {int(ratio * 100)}% of its words match, need {int(LINK_THRESHOLD * 100)}%)"})
+    # Rule 7: a question must not be based on a requirement the output itself flagged as unclear (found in testing:
+    # the vague JD got questions linked to "Good technical skills" while that phrase was listed as unclear).
+    vague = [normalise(u.get("phrase")) for u in kit.get("unclear_requirements") or [] if normalise(u.get("phrase"))]
+    for q in qs:
+        ref = normalise(q.get("jd_reference"))
+        if ref and any(f" {v} " in f" {ref} " or f" {ref} " in f" {v} " for v in vague):
+            link_issues.append({"id": q["id"], "reason": f"Linked to \"{q.get('jd_reference')}\", which this output itself "
+                                                         "flagged as an unclear requirement (rule 7: don't guess)"})
+    checks["linked"] = {"pass": n > 0 and not link_issues, "detail": f"{n - len(link_issues)} of {n} references found in the JD",
+                        "issues": link_issues}
+
+    dup_issues = []
     for i in range(n):
-        probs = question_problems(kit, ev, jd, i)
-        if probs:
-            slots[i] = {"number": i + 1, "problems": probs, "category": None}
-    for i in range(n, 10):
-        slots[i] = {"number": i + 1, "problems": ["This question is missing. Write a new one."], "category": None}
+        for j in range(i + 1, n):
+            sim = jaccard(qs[i].get("question"), qs[j].get("question"))
+            if sim > DUP_THRESHOLD:
+                dup_issues.append({"ids": [qs[i]["id"], qs[j]["id"]], "reason": f"Word overlap {sim:.2f} (limit {DUP_THRESHOLD})"})
+    checks["no_duplicates"] = {"pass": n > 0 and not dup_issues,
+                               "detail": f"{len(dup_issues)} similar pair(s)" if dup_issues else "No near-duplicate pairs",
+                               "issues": dup_issues}
 
-    # Mix: count what the kept questions already cover, then decide the category of each rewritten slot.
-    kept = {"role": 0, "beh": 0, "sit": 0, "other": 0}
-    for i in range(n):
-        if i not in slots:
-            kept[ev["per"][i]["cat"]] += 1
-    deficit = {k: max(0, v - kept[k]) for k, v in MIX_MIN.items()}
-    need = sum(deficit.values())
-    if need > len(slots):
-        # Not enough failing slots to fix the mix: also rewrite kept questions from over-represented types (last first).
-        surplus = {k: kept[k] - MIX_MIN.get(k, 0) for k in kept}
-        for i in range(n - 1, -1, -1):
-            if need <= len(slots):
-                break
-            c = ev["per"][i]["cat"]
-            if i not in slots and surplus[c] > 0:
-                surplus[c] -= 1
-                slots[i] = {"number": i + 1, "category": None,
-                            "problems": [f"The question mix is short; rewrite this as a different type (see the required category)."]}
-    wanted = [k for k, v in deficit.items() for _ in range(v)]
-    for i in sorted(slots):
-        if wanted:
-            slots[i]["category"] = CAT_LABEL[wanted.pop(0)]
+    note_issues = []
+    for q in qs:
+        notes = q.get("good_answer") or []
+        n_words = sum(len(x.split()) for x in notes)
+        reasons = []
+        if n_words < MIN_NOTE_WORDS:
+            reasons.append(f"Only {n_words} word(s) in the note (need {MIN_NOTE_WORDS}+)")
+        gen = generic_bullets(notes)
+        if gen:
+            reasons.append("Generic: " + "; ".join(f"\"{g}\"" for g in gen[:2]))
+        if reasons:
+            note_issues.append({"id": q["id"], "reason": ". ".join(reasons)})
+    checks["specific_notes"] = {"pass": n > 0 and not note_issues, "detail": f"{n - len(note_issues)} of {n} notes specific",
+                                "issues": note_issues}
 
-    unclear_check = next(c for c in ev["checks"] if c["key"] == "unclear")
-    unclear_problems = []
-    if not unclear_check["pass"]:
-        for u, st in zip(kit.get("unclear_requirements") or [], ev.get("unclear_per") or []):
-            if not st["found"]:
-                unclear_problems.append(f'"{u.get("text", "")}" is not quoted from the job description. Copy the exact JD words it is about.')
-        if ev.get("expect_unclear") and len(kit.get("unclear_requirements") or []) < 2:
-            unclear_problems.append("This job description is vague: flag at least 2 unclear requirements, each quoting JD words.")
-    return {"slots": [slots[i] for i in sorted(slots)], "fix_unclear": bool(unclear_problems), "unclear_problems": unclear_problems}
+    bad = []
+    for q in qs:
+        hits_q = banned_topics(q.get("question"))
+        hits_n = banned_topics(" ".join(q.get("good_answer") or []))
+        if hits_q or hits_n:
+            where = " and ".join(w for w, h in (("question", hits_q), ("note", hits_n)) if h)
+            bad.append({"id": q["id"], "reason": f"Personal topic ({', '.join(sorted(set(hits_q + hits_n)))}) in the {where}: "
+                                                 f"\"{q.get('question')}\""})
+    checks["appropriate"] = {"pass": n > 0 and not bad,
+                             "detail": f"{len(bad)} question(s) flagged" if bad else "No personal topics found by keyword scan",
+                             "issues": bad}
+    return {"checks": checks, "mix": mix}
 
 
-def feedback_for(ev: dict) -> str:
-    """Short list of failed checks (kept for display and backwards compatibility)."""
-    return "\n".join(f"- {c['label']}: FAILED ({c['detail']})" for c in ev["checks"] if not c["pass"])
+def unclear_in_jd(kit: dict, jd: str) -> list[dict]:
+    """Mark each unclear requirement with whether its phrase is really in the JD (shown as a warning, not scored)."""
+    out = []
+    for u in kit.get("unclear_requirements") or []:
+        status, _ = link_match(u.get("phrase"), jd)
+        out.append({**u, "in_jd": status in ("exact", "fuzzy")})
+    return out
+
+
+# ---------- merge with the Judge ----------
+JUDGE_FOR = {"linked": "linked", "no_duplicates": "no_duplicates", "specific_notes": "specific_notes", "appropriate": "appropriate"}
+
+
+def merge(code: dict, judge: dict | None) -> dict:
+    """Merge code and Judge verdicts into the final checklist. judge=None means the Judge was unavailable."""
+    out = []
+    for c in CHECKS:
+        k = c["key"]
+        cc = code["checks"][k]
+        jc = judge["checks"].get(JUDGE_FOR[k]) if (judge and k in JUDGE_FOR) else None
+        item = {**c, "code": cc, "judge": jc, "advisory": []}
+        if jc is None:
+            item["pass"] = cc["pass"]
+            item["disagree"] = False
+        else:
+            item["pass"] = cc["pass"] and jc["pass"]
+            item["disagree"] = cc["pass"] != jc["pass"]
+        if k == "mix" and judge:
+            tl = judge["checks"].get("type_labels")
+            if tl and not tl["pass"]:
+                item["advisory"] = tl["issues"] or [{"reason": "Judge thinks some type labels are wrong"}]
+        elif jc is not None and jc["pass"] and jc["issues"]:
+            item["advisory"] = jc["issues"]     # notes on a passing Judge check: shown, not scored
+        out.append(item)
+    score = sum(1 for x in out if x["pass"])
+    return {"pass": score == len(out), "score": score, "total": len(out), "checks": out,
+            "judge_available": judge is not None}
+
+
+def failure_report(checklist: dict) -> str:
+    """The exact list of failures, in plain text, for the repair call."""
+    lines = []
+    for c in checklist["checks"]:
+        if c["pass"]:
+            continue
+        lines.append(f"- FAILED: {c['label']}. {c['code']['detail']}.")
+        for src, block in (("code", c["code"]), ("judge", c["judge"])):
+            if not block or block["pass"]:
+                continue
+            for i in block["issues"]:
+                who = f"Q{i['id']}" if "id" in i else ("Q" + " & Q".join(map(str, i["ids"])) if "ids" in i else "overall")
+                lines.append(f"    [{src}] {who}: {i.get('reason', '')}")
+    return "\n".join(lines)
+
+
+def per_question_issues(questions: list[dict], checklist: dict) -> dict[int, list[dict]]:
+    """{question id: [{"check", "source", "reason"}]} for red borders on cards."""
+    out: dict[int, list[dict]] = {q["id"]: [] for q in questions}
+    for c in checklist["checks"]:
+        blocks = [("code", c["code"]), ("judge", c["judge"])] + ([("judge (advisory)", {"pass": False, "issues": c["advisory"]})] if c["advisory"] else [])
+        for src, block in blocks:
+            if not block or block["pass"]:
+                continue
+            for i in block["issues"]:
+                ids = [i["id"]] if "id" in i else i.get("ids", [])
+                for qid in ids:
+                    if qid in out:
+                        out[qid].append({"check": c["key"], "label": c["short"], "source": src, "reason": i.get("reason", ""),
+                                         "advisory": src.endswith("(advisory)")})
+    return out

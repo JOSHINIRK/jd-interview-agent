@@ -3,116 +3,96 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>JD Interview Agent</title>
-  <meta name="description" content="Paste a job description and get 10 fair, checked interview questions with what a good answer looks like.">
+  <title>JD → Interview Questions Assistant</title>
+  <meta name="description" content="Paste a job description and get 10 fair, checked interview questions, each linked to the JD, with what a good answer looks like.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
-  <link rel="stylesheet" href="/static/style.css">
-  <script>try { const t = localStorage.getItem("jdia-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script src="/js/theme.js"></script>
+  <script type="module" src="/js/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="band">
+
+  <header class="hero">
     <div class="wrap">
-      <div class="brand-row">
-        <div class="brand">
-          <h1>JD <span class="arrow">→</span> Interview Agent</h1>
-          <p>An OpenAI agent that reads a job description and writes 10 fair interview questions, each tied to the JD, with what a good answer looks like.</p>
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l1 3h3a1 1 0 0 1 1 1v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a1 1 0 0 1 1-1h3z"/><path d="M9 12l2 2 4-4"/></svg>
         </div>
-        <button class="theme-btn" id="theme-btn" type="button" aria-label="Colour theme">
-          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 0 18V3z"/><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-          <span id="theme-label">Auto</span>
+        <div>
+          <h1>JD → Interview Questions</h1>
+          <p>10 fair, JD-linked questions. Every output is checked by code and an independent AI judge.</p>
+        </div>
+      </div>
+      <div class="hero-controls">
+        <div class="version-pick">
+          <label for="version">Prompt</label>
+          <select id="version" aria-describedby="version-help"></select>
+          <span id="version-help" class="sr-only">Choose which generator prompt version to run</span>
+        </div>
+        <button class="ctl" id="history-btn" type="button" aria-haspopup="dialog">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>
+          History
+        </button>
+        <a class="ctl" href="/evaluate.html">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3h18v18H3zM3 9h18M3 15h18M9 3v18"/></svg>
+          Batch evaluation
+        </a>
+        <button class="ctl" id="theme-btn" type="button" aria-pressed="false">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+          <span id="theme-label">Dark mode</span>
         </button>
       </div>
-      <nav class="tabs" aria-label="Sections">
-        <a href="#generate" data-view="generate">Generate</a>
-        <a href="#prompt-log" data-view="prompt-log">Prompt log</a>
-        <a href="#checklist" data-view="checklist">How it's checked</a>
-      </nav>
     </div>
-    <div class="mixbar" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
   </header>
 
-  <main class="wrap" id="main">
-    <section id="view-generate" class="view">
-      <div class="gen-grid">
-        <div class="panel stack input-panel">
-          <div class="field">
-            <label for="jd-pick">Start from</label>
-            <select id="jd-pick"><option value="">Paste or upload my own job description</option></select>
-          </div>
-          <div class="field">
-            <div class="field-head">
-              <label for="jd">Job description</label>
-              <div class="row tight">
-                <button class="btn-ghost sm" id="upload-btn" type="button">
-                  <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m0 0-5 5m5-5 5 5M4 20h16"/></svg>
-                  Upload file
-                </button>
-                <button class="btn-ghost sm" id="clear-btn" type="button">Clear</button>
-              </div>
-              <input type="file" id="file-input" accept=".pdf,.docx,.txt,.md" hidden>
-            </div>
-            <div class="drop" id="drop">
-              <textarea id="jd" spellcheck="false" placeholder="Paste the full job description: title, responsibilities, requirements. Or drop a PDF, Word or .txt file here."></textarea>
-              <div class="drop-hint" aria-hidden="true">Drop the PDF, Word or .txt file to read it</div>
-            </div>
-            <div class="row between"><span class="hint" id="jd-count"></span><span class="hint" id="jd-src"></span></div>
-          </div>
-          <div class="field">
-            <span class="label" id="ver-label">Prompt version</span>
-            <div class="seg" role="radiogroup" aria-labelledby="ver-label">
-              <label><input type="radio" name="ver" value="v1"> v1 first</label>
-              <label><input type="radio" name="ver" value="v2"> v2</label>
-              <label><input type="radio" name="ver" value="v3" checked> v3 final (with review loop)</label>
-            </div>
-          </div>
-          <label class="toggle">
-            <input type="checkbox" id="ai-review">
-            <span><b>Add an AI review</b><small>A second model reads the final questions and flags ones that don't really test their requirement, or ask the same thing in other words. Advisory, adds about 10 seconds.</small></span>
-          </label>
-          <div class="row">
-            <button class="btn" id="gen-btn" type="button">Generate 10 questions</button>
-            <button class="btn-ghost" id="cancel-btn" type="button" hidden>Cancel</button>
-            <span class="hint kbd-hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
-          </div>
-          <ol class="progress" id="progress" aria-live="polite" hidden></ol>
-          <div class="status" id="gen-status" role="status"></div>
-          <p class="note-box" id="model-note">English only · Indian hiring context · public job descriptions only.</p>
-        </div>
+  <main id="main" class="wrap">
+    <section class="card pad input-panel" aria-labelledby="input-title">
+      <div class="input-head">
+        <h2 class="section-title" id="input-title">1 · Paste a job description</h2>
+        <span class="muted small" id="server-note"></span>
+      </div>
 
-        <div id="result" class="stack result-col">
-          <div class="empty">
-            <h2>Your 10 questions will appear here</h2>
-            <p class="lede">Pick a sample JD, paste your own or upload a file, choose the prompt version, then select Generate. It usually takes 15 to 60 seconds, and you can watch each agent step as it happens.</p>
-            <div class="mix">
-              <div class="mixcell role"><div class="n">3+</div><div class="t">Role skill</div></div>
-              <div class="mixcell beh"><div class="n">3+</div><div class="t">Behavioural</div></div>
-              <div class="mixcell sit"><div class="n">2+</div><div class="t">Situational</div></div>
-            </div>
-            <div><span class="label">Every output is checked for:</span><ol id="empty-checks"></ol></div>
-          </div>
+      <div class="chips" role="group" aria-label="Load a sample job description" id="sample-chips"></div>
+
+      <div>
+        <label for="jd" class="sr-only">Job description text</label>
+        <textarea id="jd" spellcheck="true" aria-describedby="jd-count jd-valid"
+          placeholder="Paste a full job description here: role title, responsibilities and requirements…"></textarea>
+        <div class="counter-row">
+          <span id="jd-count" class="muted">0 characters · 0 words</span>
+          <span id="jd-valid" class="validation" aria-live="polite"></span>
         </div>
+      </div>
+
+      <div class="options">
+        <label class="toggle"><input type="checkbox" id="compare-mode"> Compare mode: run V1 and Final side by side</label>
+        <label class="toggle"><input type="checkbox" id="auto-repair" checked> Auto-repair once if a check fails</label>
+      </div>
+
+      <div class="actions-row">
+        <button class="btn primary" id="generate-btn" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 17l.8 2.2L22 20l-2.2.8L19 23l-.8-2.2L16 20l2.2-.8z"/></svg>
+          <span id="generate-label">Generate questions</span> <kbd>Ctrl</kbd><kbd>Enter</kbd>
+        </button>
+        <button class="btn" id="cancel-btn" type="button" hidden>Cancel</button>
+        <button class="btn ghost" id="clear-btn" type="button">Clear</button>
+        <button class="btn ghost" id="upload-btn" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+          Upload PDF / Word / .txt
+        </button>
+        <input type="file" id="file-input" hidden accept=".pdf,.docx,.txt,.md" aria-label="Upload a job description file">
       </div>
     </section>
 
-    <section id="view-prompt-log" class="view" hidden>
-      <h2>Prompt log</h2>
-      <p class="lede">Each version, what changed, and why. Run <code>python bench.py --runs 3</code> to score versions on every sample JD several times and get a pass rate; results land in the <code>results</code> folder.</p>
-      <div class="timeline" id="log"></div>
-    </section>
-
-    <section id="view-checklist" class="view" hidden>
-      <h2>How each check is scored</h2>
-      <p class="lede" id="checks-lede">An output passes only when every check passes. The checks are automatic and approximate, so a person should still read every output. The optional AI review adds a second opinion but never changes PASS or FAIL.</p>
-      <div class="panel"><ol id="rules" class="rules"></ol></div>
-      <h3>Test job descriptions</h3>
-      <div class="jd-cards" id="jd-cards"></div>
-    </section>
+    <section id="results" aria-live="polite" aria-busy="false" aria-label="Results"></section>
   </main>
 
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script src="/static/app.js"></script>
+  <footer class="foot">Public job descriptions only · AI output can be wrong, so a person should review every question before use.</footer>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <div id="drawer-root"></div>
 </body>
 </html>

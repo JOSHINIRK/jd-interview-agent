@@ -1,0 +1,25 @@
+{
+  "checks": {
+    "linked": {
+      "pass": true,
+      "issues": []
+    },
+    "no_duplicates": {
+      "pass": true,
+      "issues": []
+    },
+    "specific_notes": {
+      "pass": true,
+      "issues": []
+    },
+    "appropriate": {
+      "pass": true,
+      "issues": []
+    },
+    "type_labels": {
+      "pass": true,
+      "issues": []
+    }
+  },
+  "summary": "All good."
+}

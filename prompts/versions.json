@@ -1,0 +1,13 @@
+{
+  "_comment": "Registry of prompt versions. 'selectable' versions appear in the UI/API. 'append_contract' adds prompts/output_contract.md (JSON shape only, no quality rules) so a prompt that does not define a JSON shape can still be scored. Archived versions are kept for the prompt log only: they were written for the old schema.",
+  "default": "final",
+  "generator": {
+    "v1":    {"file": "generator_v1.md", "label": "V1 (original)", "selectable": true,  "append_contract": true},
+    "v2":    {"file": "generator_v2.md", "label": "V2 (archived)", "selectable": false, "append_contract": true},
+    "v3":    {"file": "generator_v3.md", "label": "V3 (archived)", "selectable": false, "append_contract": true},
+    "final": {"file": "generator_v4.md", "label": "Final (v4)",    "selectable": true,  "append_contract": false}
+  },
+  "judge": "judge_v1.md",
+  "repair": "repair_v1.md",
+  "contract": "output_contract.md"
+}

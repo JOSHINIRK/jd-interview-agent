@@ -1,0 +1,31 @@
+#! PLACEHOLDER - REPLACE ME with a real PUBLIC job description (Clear JD).
+#! Lines starting with '#!' are notes and are ignored by the app. Delete them when you paste your own JD.
+#! Current text: a condensed public JD from Keka HR toolkit (public JD) - https://www.keka.com/business-analyst-job-description
+#! Rules: public JDs only. No internal documents, client data or personal data.
+Business Analyst
+
+About the role
+We are looking for a Business Analyst to identify business problems and opportunities, analyse data and develop solutions that improve overall performance. The role bridges business needs and technology solutions.
+
+Responsibilities
+- Research and analyse to identify business problems and opportunities
+- Gather and document business requirements and turn them into functional specifications
+- Develop and implement new business processes and procedures to improve efficiency
+- Build business cases and cost/benefit analyses to support proposed solutions
+- Collaborate with cross-functional teams to build and implement solutions
+- Test and validate solutions against business objectives and requirements
+- Train and support end users
+- Identify and manage risks and issues that could affect project success
+- Communicate project status and updates to stakeholders and project teams
+- Monitor and analyse business performance to find areas for improvement
+
+Requirements
+- Bachelor's degree in Business Administration, Information Technology or a related field
+- Strong analytical, critical-thinking and problem-solving skills
+- Excellent written and verbal communication skills
+- Proficiency in Microsoft Office and business analysis tools such as Visio, SQL and Tableau
+- Experience in project management and knowledge of project management methodologies
+- Experience working with cross-functional teams and stakeholders
+- Ability to work independently and manage multiple tasks at once
+- Attention to detail and ability to prioritise tasks
+Desirable: certification in business analysis

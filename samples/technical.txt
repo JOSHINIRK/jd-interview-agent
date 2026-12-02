@@ -1,0 +1,32 @@
+#! PLACEHOLDER - REPLACE ME with a real PUBLIC job description (Technical JD).
+#! Lines starting with '#!' are notes and are ignored by the app. Delete them when you paste your own JD.
+#! Current text: a condensed public JD from Keka HR toolkit (public JD) - https://www.keka.com/java-developer-job-description
+#! Rules: public JDs only. No internal documents, client data or personal data.
+Java Developer
+
+About the role
+The Java Developer oversees the end-to-end web development process across the user interface, business logic and data layer. You will understand architectural requirements and carry out design, development, validation and support, working with J2EE, Spring and REST APIs. You will build management and operations services and web user interfaces using Git/Subversion, NoSQL databases, JSON and SQL, and work with other engineers to solve complex problems.
+
+Responsibilities
+- Analyse, design and implement business needs
+- Understand, design and implement data models
+- Integrate and test back-end services and databases
+- Develop and test software APIs and user interfaces
+- Work with stakeholders, management and other departments to identify and resolve technical issues
+- Work in depth with web services
+- Work with RDBMS such as Postgres and Oracle
+- Use version control (Git), CI/CD systems and cloud platforms including Docker, Kubernetes and GCP/AWS
+- Find and fix bugs and optimise overall performance
+- Work in Linux and Unix environments
+
+Requirements
+- Degree in Computer Science, Engineering or a related field (preferred)
+- Minimum 4 years of programming or software development experience
+- Strong understanding of Java programming and related frameworks
+- Ability to translate business needs into technical solutions
+- Hands-on experience with remote data and data interchange formats
+- Working knowledge of relational databases, SQL queries, OOD/OOP concepts and UML
+- Familiarity with the Java/J2EE web application technology stack
+- Strong analytical skills and clear verbal and written communication
+- Able to work independently in a fast-paced environment
+Added advantage: Amazon Web Services, PHP

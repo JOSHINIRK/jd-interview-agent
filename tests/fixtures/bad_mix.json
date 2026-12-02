@@ -1,0 +1,122 @@
+{
+  "role_title": "Data Analyst",
+  "unclear_requirements": [
+    {
+      "phrase": "basic statistics",
+      "why_unclear": "Which methods?",
+      "question_to_hiring_manager": "Which statistical methods are used day to day?"
+    }
+  ],
+  "questions": [
+    {
+      "id": 1,
+      "type": "role_skill",
+      "question": "How would you write a SQL query that uses window functions to rank customers by monthly revenue?",
+      "jd_reference": "window functions",
+      "skill_tested": "window functions",
+      "good_answer": [
+        "A strong answer explains PARTITION BY and ORDER BY, compares ROW_NUMBER with RANK, and checks results against the PostgreSQL data warehouse totals.",
+        "Red flag: cannot explain how window functions differ from aggregations."
+      ]
+    },
+    {
+      "id": 2,
+      "type": "role_skill",
+      "question": "Explain how you would build a Power BI dashboard that tracks weekly sales and customer retention KPIs.",
+      "jd_reference": "Power BI dashboards that track weekly sales",
+      "skill_tested": "Power BI dashboards that track weekly sales",
+      "good_answer": [
+        "A strong answer covers the data model, DAX measures for weekly sales and retention, refresh schedules and how stakeholders read the dashboard.",
+        "Red flag: talks only about chart colours."
+      ]
+    },
+    {
+      "id": 3,
+      "type": "role_skill",
+      "question": "How would you clean and validate a raw sales extract using Python pandas before analysis?",
+      "jd_reference": "Clean, validate and transform raw data",
+      "skill_tested": "Clean, validate and transform raw data",
+      "good_answer": [
+        "A strong answer names pandas steps such as dropping duplicates, fixing data types and handling missing values, then validating totals against the source data.",
+        "Red flag: skips validation entirely."
+      ]
+    },
+    {
+      "id": 4,
+      "type": "role_skill",
+      "question": "Explain how you would use pivot tables and XLOOKUP in Excel to reconcile two revenue reports.",
+      "jd_reference": "pivot tables, VLOOKUP/XLOOKUP and charts",
+      "skill_tested": "pivot tables, VLOOKUP/XLOOKUP and charts",
+      "good_answer": [
+        "A strong answer describes matching keys with XLOOKUP, summarising revenue with pivot tables and flagging mismatches with clear charts for review.",
+        "Red flag: reconciles numbers by hand."
+      ]
+    },
+    {
+      "id": 5,
+      "type": "behavioural",
+      "question": "Tell me about a time you presented findings to business stakeholders who disagreed with your numbers.",
+      "jd_reference": "Present findings and recommendations to business stakeholders",
+      "skill_tested": "Present findings and recommendations to business stakeholders",
+      "good_answer": [
+        "A strong answer explains how they walked stakeholders through the data, showed the query logic and agreed on recommendations in the weekly review meeting.",
+        "Red flag: dismisses stakeholder concerns."
+      ]
+    },
+    {
+      "id": 6,
+      "type": "behavioural",
+      "question": "Tell me about a time you found errors in source data and worked with the data engineering team to fix them.",
+      "jd_reference": "fix errors in the source data with the data engineering team",
+      "skill_tested": "fix errors in the source data with the data engineering team",
+      "good_answer": [
+        "A strong answer describes the data quality checks that caught the error, how they raised it with the data engineering team and how the fix was verified.",
+        "Red flag: silently patches numbers."
+      ]
+    },
+    {
+      "id": 7,
+      "type": "Misc",
+      "question": "Tell me about a time you explained a sales trend to a non-technical audience.",
+      "jd_reference": "explaining data to non-technical stakeholders",
+      "skill_tested": "explaining data to non-technical stakeholders",
+      "good_answer": [
+        "A strong answer shows plain language, one clear chart and the reasons behind changes in the sales numbers, with a decision that followed.",
+        "Red flag: relies on jargon."
+      ]
+    },
+    {
+      "id": 8,
+      "type": "role_skill",
+      "question": "Tell me about a time you documented queries and dashboard logic so other analysts could reuse them.",
+      "jd_reference": "Document data definitions, queries and dashboard logic",
+      "skill_tested": "Document data definitions, queries and dashboard logic",
+      "good_answer": [
+        "A strong answer names the data definitions, query comments and dashboard logic notes they wrote, and how other analysts reused them.",
+        "Red flag: keeps logic only in their head."
+      ]
+    },
+    {
+      "id": 9,
+      "type": "role_skill",
+      "question": "Imagine weekly revenue on your dashboard suddenly drops 20%. What would you do?",
+      "jd_reference": "Analyse sales trends and customer behaviour",
+      "skill_tested": "Analyse sales trends and customer behaviour",
+      "good_answer": [
+        "A strong answer checks data quality first, then analyses sales trends by region and customer segment, and explains the reasons behind changes to stakeholders.",
+        "Red flag: reports the drop without checking the data."
+      ]
+    },
+    {
+      "id": 10,
+      "type": "Technical",
+      "question": "Imagine a stakeholder asks for a new report with vague requirements. What would you do?",
+      "jd_reference": "Gather reporting requirements from business stakeholders",
+      "skill_tested": "Gather reporting requirements from business stakeholders",
+      "good_answer": [
+        "A strong answer gathers reporting requirements through questions, writes clear dashboard specifications and confirms them with business stakeholders before building.",
+        "Red flag: starts building without agreement."
+      ]
+    }
+  ]
+}

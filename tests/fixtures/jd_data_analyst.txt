@@ -1,0 +1,26 @@
+Data Analyst
+Location: Bengaluru, India (hybrid, 3 days in office) · Full time · Monday to Friday, 9:30 am to 6:30 pm IST
+Reports to: Analytics Manager
+
+About the role
+The Data Analyst turns sales and customer data into reports and insights that help the business team make decisions. You will write SQL queries, build Power BI dashboards, clean and validate data, and present findings to business stakeholders every week.
+
+Responsibilities
+- Write and optimise SQL queries to extract data from the PostgreSQL data warehouse
+- Clean, validate and transform raw data using Python (pandas) and Excel
+- Build and maintain Power BI dashboards that track weekly sales, revenue and customer retention KPIs
+- Analyse sales trends and customer behaviour and explain the reasons behind changes in the numbers
+- Present findings and recommendations to business stakeholders in a weekly review meeting
+- Gather reporting requirements from business stakeholders and turn them into clear dashboard specifications
+- Run data quality checks and fix errors in the source data with the data engineering team
+- Document data definitions, queries and dashboard logic so other analysts can reuse them
+
+Requirements
+- 2 to 4 years of experience as a Data Analyst or in a similar analytics role
+- Strong SQL skills: joins, aggregations, subqueries and window functions
+- Hands-on experience building dashboards in Power BI
+- Working knowledge of Python (pandas) for data cleaning and analysis
+- Advanced Excel skills: pivot tables, VLOOKUP/XLOOKUP and charts
+- Good understanding of basic statistics: averages, percentages, trends and A/B test results
+- Clear written and verbal communication in English, including explaining data to non-technical stakeholders
+- Bachelor's degree in Statistics, Mathematics, Computer Science, Economics or a related field

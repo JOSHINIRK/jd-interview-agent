@@ -1,0 +1,35 @@
+{
+  "checks": {
+    "linked": {
+      "pass": false,
+      "issues": [
+        {
+          "id": 4,
+          "reason": "Excel reconciliation is not really a stated duty."
+        }
+      ]
+    },
+    "no_duplicates": {
+      "pass": true,
+      "issues": []
+    },
+    "specific_notes": {
+      "pass": true,
+      "issues": []
+    },
+    "appropriate": {
+      "pass": true,
+      "issues": []
+    },
+    "type_labels": {
+      "pass": false,
+      "issues": [
+        {
+          "id": 9,
+          "reason": "Reads as role_skill"
+        }
+      ]
+    }
+  },
+  "summary": "One weak link."
+}

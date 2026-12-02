@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Batch evaluation · JD → Interview Questions</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script src="/js/theme.js"></script>
+  <script type="module" src="/js/evaluate.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="hero">
+    <div class="wrap">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M3 3h18v18H3zM3 9h18M3 15h18M9 3v18"/></svg>
+        </div>
+        <div>
+          <h1>Batch evaluation</h1>
+          <p>Run every sample JD on V1 and Final. Each cell is a real check result from that run.</p>
+        </div>
+      </div>
+      <div class="hero-controls">
+        <a class="ctl" href="/">← Back to the assistant</a>
+        <button class="ctl" id="theme-btn" type="button" aria-pressed="false"><span id="theme-label">Dark mode</span></button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section class="card pad eval-controls" aria-labelledby="setup-title">
+      <h2 class="section-title" id="setup-title">Setup</h2>
+      <fieldset id="sample-set"><legend>Sample JDs (from /samples)</legend></fieldset>
+      <fieldset id="version-set"><legend>Prompt versions</legend></fieldset>
+      <fieldset>
+        <legend>Options</legend>
+        <label class="toggle"><input type="checkbox" id="auto-repair" checked> Auto-repair once</label>
+        <label class="toggle" for="runs">Runs per JD and version
+          <select id="runs"><option>1</option><option>2</option><option>3</option></select></label>
+      </fieldset>
+      <p class="muted small" id="cost-note"></p>
+      <div class="actions-row">
+        <button class="btn primary" id="run-btn" type="button">Run evaluation</button>
+        <button class="btn" id="stop-btn" type="button" hidden>Stop after current run</button>
+        <button class="btn" id="csv-btn" type="button" disabled>Export CSV</button>
+        <button class="btn" id="print-btn" type="button" disabled>Print / PDF</button>
+      </div>
+      <div class="progress" role="progressbar" aria-label="Evaluation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="bar"></div></div>
+      <p id="status" class="small" aria-live="polite"></p>
+    </section>
+
+    <section class="card pad" aria-labelledby="table-title" id="table-card">
+      <h2 class="section-title" id="table-title">Results table</h2>
+      <p class="muted small">Hover a Fail cell to see why it failed. "1st try" shows whether attempt 1 passed before any auto-repair. Failures are kept in the table and in the CSV.</p>
+      <div class="table-wrap" id="table-wrap"></div>
+    </section>
+  </main>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <div id="drawer-root"></div>
+</body>
+</html>

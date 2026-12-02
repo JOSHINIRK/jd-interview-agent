@@ -1,184 +1,203 @@
-"""Unit tests for the seven-point checklist and the revision planner (no OpenAI calls)."""
-import copy
-
+"""Unit tests for the deterministic checks, using fixture files with deliberately bad outputs."""
 import pytest
 
-from checklist import CHECKS, banned_topics, evaluate, link_status, revision_plan, stem, trim_to_ten
-from samples import JDS, expects_unclear, get_jd
+from checklist import (code_checks, failure_report, generic_bullets, jaccard, link_match, merge,
+                       per_question_issues, unclear_in_jd, banned_topics)
+from conftest import load_fixture
+from schemas import NotAJobDescription, SchemaError, normalise_type, validate_generator, validate_judge
 
 
-def check(ev, key):
-    return next(c for c in ev["checks"] if c["key"] == key)
+def run(name, jd):
+    return code_checks(validate_generator(load_fixture(name)), jd)
 
 
-def test_good_kit_passes_all_seven(good_kit, jd):
-    ev = evaluate(good_kit, jd)
-    assert len(CHECKS) == 7
-    assert ev["pass"], [c for c in ev["checks"] if not c["pass"]]
+def failing(result):
+    return sorted(k for k, v in result["checks"].items() if not v["pass"])
 
 
-# ---- word forms (the Business Analyst regression) ----
-
-@pytest.mark.parametrize("a,b", [("solution", "solutions"), ("implement", "implementation"),
-                                 ("prioritise", "priorities"), ("functional", "functions")])
-def test_stem_matches_word_forms(a, b):
-    assert stem(a) == stem(b)
-
-
-def test_business_analyst_note_counts_as_specific():
-    """This exact note failed 3 agent rounds before word forms were matched."""
-    jd = get_jd("jd2")["text"]
-    note = ("A strong answer should show how they coordinated across functions, clarified roles, resolved conflicting priorities, "
-            "and kept the work moving from design into implementation. They should mention the teams involved, how each group "
-            "contributed to the solution, and the result such as smoother rollout, fewer defects, or faster delivery. "
-            "Red flag: focusing only on their own work and not on collaboration across teams.")
-    kit = {"questions": [{"question": "Tell me about a time you worked with cross-functional teams to build and implement a solution.",
-                          "category": "Behavioural", "linked_to": "cross-functional teams", "good_answer": note}]}
-    assert evaluate(kit, jd)["per"][0]["specific"]
+# ---------- the good fixture passes everything ----------
+def test_good_output_passes_all_code_checks(jd):
+    r = run("good_output.json", jd)
+    assert failing(r) == []
+    assert r["mix"] == {"role_skill": 4, "behavioural": 4, "situational": 2, "unknown": 0}
 
 
-def test_link_status():
-    jd = "Build and maintain Power BI dashboards for weekly sales"
-    assert link_status("Power BI dashboards", jd) == "exact"
-    assert link_status("maintains dashboards weekly", jd) == "close"
-    assert link_status("Kubernetes clusters", jd) == "notfound"
-    assert link_status("", jd) == "missing"
+# ---------- COUNT ----------
+@pytest.mark.parametrize("name,n", [("bad_count_9.json", 9), ("bad_count_11.json", 11)])
+def test_count(jd, name, n):
+    r = run(name, jd)
+    assert not r["checks"]["count"]["pass"]
+    assert f"{n} questions" in r["checks"]["count"]["detail"]
 
 
-# ---- each check fails when it should ----
-
-def test_count_fails(good_kit, jd):
-    good_kit["questions"].pop()
-    assert not check(evaluate(good_kit, jd), "count")["pass"]
-
-
-def test_unlinked_question_fails(good_kit, jd):
-    good_kit["questions"][0]["linked_to"] = "Kubernetes and Terraform"
-    ev = evaluate(good_kit, jd)
-    assert not check(ev, "linked")["pass"] and not ev["per"][0]["link_ok"]
+# ---------- MIX ----------
+def test_mix_fails_and_flags_unknown_labels(jd):
+    r = run("bad_mix.json", jd)
+    assert not r["checks"]["mix"]["pass"]
+    assert r["mix"]["situational"] == 0 and r["mix"]["unknown"] == 1
+    assert any(i.get("id") == 7 and "Misc" in i["reason"] for i in r["checks"]["mix"]["issues"])
 
 
-def test_duplicate_fails(good_kit, jd):
-    good_kit["questions"][1]["question"] = good_kit["questions"][0]["question"]
-    ev = evaluate(good_kit, jd)
-    assert not check(ev, "nodup")["pass"] and ev["per"][1]["dup_of"] == [1]
-
-
-def test_mix_fails(good_kit, jd):
-    for q in good_kit["questions"][8:]:
-        q["category"] = "Role skill"
-    assert not check(evaluate(good_kit, jd), "mix")["pass"]
-
-
-def test_generic_note_fails(good_kit, jd):
-    good_kit["questions"][0]["good_answer"] = "Shows good communication."
-    assert not check(evaluate(good_kit, jd), "specific")["pass"]
-
-
-# ---- fairness ----
-
-@pytest.mark.parametrize("text,topic", [
-    ("Are you married?", "marriage / family"),
-    ("Do you plan to have children soon?", "marriage / family"),
-    ("What is your date of birth?", "age"),
-    ("Which caste do you belong to?", "religion / caste"),
-    ("What is your native place?", "origin / identity"),
-    ("What is your current salary?", "salary history"),
-    ("Can you share your salary history?", "salary history"),
-    ("What is your current CTC?", "salary history"),
-    ("Do you have any health conditions?", "health / body"),
-    ("Would your appearance suit client meetings?", "appearance"),
+@pytest.mark.parametrize("raw,expected", [
+    ("role_skill", "role_skill"), ("Role skill", "role_skill"), ("Technical", "role_skill"),
+    ("Behavioral", "behavioural"), ("behavioural", "behavioural"),
+    ("Situational", "situational"), ("hypothetical", "situational"),
+    ("Misc", "unknown"), ("", "unknown"),
 ])
-def test_banned_topics_caught(text, topic):
-    assert topic in banned_topics(text)
+def test_type_normalisation(raw, expected):
+    assert normalise_type(raw) == expected
+
+
+# ---------- LINK EXISTS ----------
+def test_link_fails_for_missing_and_invented_references(jd):
+    r = run("bad_link.json", jd)
+    ids = sorted(i["id"] for i in r["checks"]["linked"]["issues"])
+    assert ids == [1, 2]
+    assert "Kubernetes" in r["checks"]["linked"]["issues"][0]["reason"]
+
+
+def test_link_to_a_phrase_flagged_as_unclear_fails(jd, good_raw):
+    # good_output.json flags "basic statistics" as unclear; linking a question to it breaks rule 7.
+    good_raw["questions"][0]["jd_reference"] = "basic statistics"
+    r = code_checks(validate_generator(good_raw), jd)
+    assert not r["checks"]["linked"]["pass"]
+    assert "flagged as an unclear requirement" in r["checks"]["linked"]["issues"][0]["reason"]
+
+
+def test_link_match_modes(jd):
+    assert link_match("Power BI dashboards", jd)[0] == "exact"
+    assert link_match("POWER-BI, dashboards!", jd)[0] == "exact"            # case + punctuation ignored
+    assert link_match("build dashboards in Power BI", jd)[0] == "fuzzy"     # reordered, all words present
+    assert link_match("Kubernetes and Terraform", jd)[0] == "notfound"
+    assert link_match("", jd)[0] == "missing"
+
+
+def test_link_fuzzy_threshold_is_80_percent():
+    jd = "write sql queries build dashboards present findings"
+    assert link_match("sql queries dashboards findings tableau", jd)[0] == "fuzzy"     # 4/5 = 80%
+    assert link_match("sql queries tableau looker", jd)[0] == "notfound"              # 2/4 = 50%
+
+
+# ---------- DUPLICATES ----------
+def test_duplicates_flagged(jd):
+    r = run("bad_duplicates.json", jd)
+    assert not r["checks"]["no_duplicates"]["pass"]
+    assert r["checks"]["no_duplicates"]["issues"][0]["ids"] == [5, 10]
+
+
+def test_jaccard_threshold():
+    assert jaccard("How would you build a Power BI dashboard?", "How would you build a Power BI dashboard quickly?") > 0.6
+    assert jaccard("How would you build a Power BI dashboard?", "Tell me about cleaning data in pandas.") < 0.2
+
+
+# ---------- BANNED TOPICS ----------
+def test_banned_topics_fail_and_show_the_question(jd):
+    r = run("bad_banned.json", jd)
+    issues = r["checks"]["appropriate"]["issues"]
+    assert not r["checks"]["appropriate"]["pass"]
+    assert sorted(i["id"] for i in issues) == [3, 6, 8]
+    assert "Are you married" in issues[0]["reason"]                     # the question itself is shown
+    assert "note" in issues[2]["reason"]                                # Q8 was caught in the note, not the question
 
 
 @pytest.mark.parametrize("text", [
-    "How would you check the health of the sales pipeline?",
-    "How would you pitch attractive compensation packages to candidates?",
-    "Tell me about a time you sold medical devices to hospitals.",
-    "How would you plan sales for the festive season?",
-    "Describe what a good answer looks like for this KPI.",
-    "How do you manage multiple accounts?",
-    "How do you handle office politics when priorities clash?",
-    "Explain how you would negotiate a job offer when a candidate asks for more pay.",
+    "How old are you?", "Are you married?", "Do you have kids?", "What is your religion?", "Which caste are you from?",
+    "Do you have any health conditions?", "Do you have a disability?", "What is your nationality?",
+    "What is your gender?", "Where are you originally from?", "What is your current salary?",
 ])
-def test_normal_job_language_not_flagged(text):
+def test_banned_patterns_hit(text):
+    assert banned_topics(text)
+
+
+@pytest.mark.parametrize("text", [
+    "How would you monitor pipeline health?", "How do you fix a race condition in Java?",
+    "How would you manage an ageing inventory report?", "Explain attractive compensation packages to candidates.",
+    "How do you handle a family of related microservices?", "Tell me about a time you managed several projects.",
+])
+def test_normal_job_words_not_flagged(text):
     assert banned_topics(text) == []
 
 
-def test_fairness_scans_notes_too(good_kit, jd):
-    good_kit["questions"][4]["good_answer"] += " Ideally they are married with family support."
-    ev = evaluate(good_kit, jd)
-    assert not check(ev, "appropriate")["pass"]
-    assert ev["per"][4]["banned_in"] == ["note"]
+# ---------- GENERIC NOTES ----------
+def test_generic_notes_flagged(jd):
+    r = run("bad_generic_notes.json", jd)
+    ids = sorted(i["id"] for i in r["checks"]["specific_notes"]["issues"])
+    assert ids == [1, 2, 3]
+    reasons = {i["id"]: i["reason"] for i in r["checks"]["specific_notes"]["issues"]}
+    assert "word(s)" in reasons[1] and "Generic" in reasons[1]
+    assert "Generic" in reasons[2]                       # long enough, but both bullets are only praise
 
 
-# ---- unclear requirements ----
-
-def test_unclear_quotes_must_be_in_jd(good_kit, jd):
-    good_kit["unclear_requirements"] = [{"text": "Power BI", "issue": "Which version?", "ask": "Ask."}]
-    assert check(evaluate(good_kit, jd), "unclear")["pass"]
-    good_kit["unclear_requirements"].append({"text": "Salary is not mentioned anywhere", "issue": "x", "ask": "y"})
-    ev = evaluate(good_kit, jd)
-    assert not check(ev, "unclear")["pass"]
-    assert [u["found"] for u in ev["unclear_per"]] == [True, False]
+def test_generic_bullets():
+    assert generic_bullets(["Clear and confident", "Good communication skills"]) == ["Clear and confident", "Good communication skills"]
+    assert generic_bullets(["Names PostgreSQL window functions and explains PARTITION BY"]) == []
 
 
-def test_vague_jd_needs_two_flags(good_kit, jd):
-    assert not check(evaluate(good_kit, jd, expect_unclear=True), "unclear")["pass"]
-    good_kit["unclear_requirements"] = [{"text": "Power BI", "issue": "a", "ask": "b"},
-                                        {"text": "basic statistics", "issue": "a", "ask": "b"}]
-    assert check(evaluate(good_kit, jd, expect_unclear=True), "unclear")["pass"]
+# ---------- schema ----------
+def test_schema_rejects_missing_questions():
+    with pytest.raises(SchemaError):
+        validate_generator(load_fixture("bad_schema_missing_questions.json"))
 
 
-def test_expects_unclear_only_for_vague_sample():
-    vague = [j for j in JDS if j["vague"]]
-    assert vague and expects_unclear(vague[0]["text"])
-    assert expects_unclear("  " + vague[0]["text"].replace("\n", "\n\n") + "  ")
-    assert not expects_unclear(get_jd("jd2")["text"])
-    assert not expects_unclear("Some pasted job description")
+def test_schema_not_a_jd():
+    with pytest.raises(NotAJobDescription):
+        validate_generator(load_fixture("not_a_jd.json"))
 
 
-# ---- revision planning ----
-
-def test_plan_targets_only_failing_questions(good_kit, jd):
-    good_kit["questions"][2]["linked_to"] = "Kubernetes and Terraform"
-    good_kit["questions"][6]["good_answer"] = "Good communication."
-    plan = revision_plan(good_kit, evaluate(good_kit, jd), jd)
-    assert [s["number"] for s in plan["slots"]] == [3, 7]
-    assert "JD line" in plan["slots"][0]["problems"][0]
-    assert "JD terms such as" in plan["slots"][1]["problems"][0]
-    assert not plan["fix_unclear"]
+def test_schema_renumbers_ids_and_accepts_string_notes(good_raw):
+    good_raw["questions"][0]["id"] = 99
+    good_raw["questions"][1]["good_answer"] = "One string note with enough words in it to count."
+    kit = validate_generator(good_raw)
+    assert [q["id"] for q in kit["questions"]] == list(range(1, 11))
+    assert kit["questions"][1]["good_answer"] == ["One string note with enough words in it to count."]
 
 
-def test_plan_only_rewrites_later_duplicate(good_kit, jd):
-    good_kit["questions"][5]["question"] = good_kit["questions"][4]["question"]
-    plan = revision_plan(good_kit, evaluate(good_kit, jd), jd)
-    assert [s["number"] for s in plan["slots"]] == [6]
+def test_judge_notes_on_a_passing_check_become_advisories(jd):
+    raw = load_fixture("judge_pass.json")
+    raw["checks"]["appropriate"]["issues"] = [{"id": 9, "reason": "slightly narrower than the JD but still appropriate"}]
+    judge = validate_judge(raw)
+    assert judge["checks"]["appropriate"]["pass"] is True          # the Judge's own verdict is used
+    cl = merge(run("good_output.json", jd), judge)
+    fair = next(c for c in cl["checks"] if c["key"] == "appropriate")
+    assert fair["pass"] and fair["advisory"][0]["id"] == 9 and cl["pass"]
 
 
-def test_plan_fixes_mix_with_required_categories(good_kit, jd):
-    for q in good_kit["questions"][8:]:
-        q["category"] = "Role skill"          # now Role 6, Behavioural 4, Situational 0
-    plan = revision_plan(good_kit, evaluate(good_kit, jd), jd)
-    cats = [s["category"] for s in plan["slots"]]
-    assert cats.count("Situational") == 2
-    assert all(s["number"] <= 10 for s in plan["slots"])
+def test_judge_schema_rejects_missing_checks():
+    with pytest.raises(SchemaError):
+        validate_judge({"checks": {"linked": {"pass": True}}})
 
 
-def test_plan_adds_missing_questions(good_kit, jd):
-    del good_kit["questions"][7:]             # keeps Role 4, Behavioural 3: needs 2 Situational
-    plan = revision_plan(good_kit, evaluate(good_kit, jd), jd)
-    assert [s["number"] for s in plan["slots"]] == [8, 9, 10]
-    assert sorted(filter(None, (s["category"] for s in plan["slots"]))) == ["Situational", "Situational"]
+# ---------- merge with the Judge ----------
+def test_merge_code_wins_on_count_and_mix_and_shows_disagreement(jd):
+    code = run("good_output.json", jd)
+    judge = validate_judge(load_fixture("judge_fail.json"))
+    cl = merge(code, judge)
+    by = {c["key"]: c for c in cl["checks"]}
+    assert not cl["pass"] and cl["score"] == 5
+    assert by["linked"]["pass"] is False and by["linked"]["disagree"] is True     # code pass, judge fail -> shown
+    assert by["mix"]["pass"] is True and by["mix"]["advisory"]                      # code wins; judge note is advisory
+    assert by["count"]["judge"] is None
 
 
-def test_trim_drops_failing_extras_first(good_kit, jd):
-    extra = copy.deepcopy(good_kit["questions"][0])
-    extra.update(question="What is your age?", linked_to="nothing like this")
-    good_kit["questions"].insert(3, extra)
-    trimmed = trim_to_ten(good_kit, evaluate(good_kit, jd))
-    assert len(trimmed["questions"]) == 10
-    assert all(q["question"] != "What is your age?" for q in trimmed["questions"])
-    assert evaluate(trimmed, jd)["pass"]
+def test_merge_without_judge_uses_code_only(jd):
+    cl = merge(run("good_output.json", jd), None)
+    assert cl["pass"] and cl["score"] == 6 and cl["judge_available"] is False
+
+
+def test_failure_report_lists_exact_failures(jd):
+    cl = merge(run("bad_link.json", jd), validate_judge(load_fixture("judge_fail.json")))
+    rep = failure_report(cl)
+    assert "FAILED: All linked to the JD" in rep and "[code] Q1" in rep and "[judge] Q4" in rep
+
+
+def test_per_question_issues(jd):
+    kit = validate_generator(load_fixture("bad_duplicates.json"))
+    cl = merge(code_checks(kit, jd), None)
+    per = per_question_issues(kit["questions"], cl)
+    assert per[5] and per[10] and not per[1]
+
+
+def test_unclear_phrases_checked_against_jd(jd, good_raw):
+    good_raw["unclear_requirements"].append({"phrase": "blockchain expertise", "why_unclear": "x", "question_to_hiring_manager": "y"})
+    out = unclear_in_jd(validate_generator(good_raw), jd)
+    assert [u["in_jd"] for u in out] == [True, False]

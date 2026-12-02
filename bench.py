@@ -1,17 +1,16 @@
-"""Test bench: run prompt versions on all sample JDs, several times each, and score them against the checklist.
+"""Command-line results table: run prompt versions on every sample JD (the same thing evaluate.html does in the browser).
 
-The model gives a different answer on every run, so one PASS or FAIL per JD says little.
-Running each JD several times gives a pass rate, which is a fairer way to compare versions.
+The model answers differently on every run, so --runs N gives a pass rate rather than a single PASS/FAIL.
 
-Usage:  python bench.py                       (v1 and v3, 3 runs each)
-        python bench.py v1 v2 v3              (the versions you name)
-        python bench.py v3 --runs 5           (5 runs each)
-        python bench.py v3 --jd jd2 --jd jd6  (only some JDs)
+Usage:  python bench.py                        (v1 and final, 1 run each)
+        python bench.py final --runs 3         (only final, 3 runs each)
+        python bench.py v1 final --sample vague
+        python bench.py --no-repair            (score attempt 1 only: pure prompt quality)
 
-Writes to results/:
-  outputs/<version>_<jd>_run<k>.json   every raw output, failures included
-  results.csv / results.md             pass rates plus every run
-  results.docx                         the same tables as a Word document
+Writes to results/ (git-ignored):
+  outputs/<version>_<sample>_run<k>.json  every raw result, failures included
+  results.csv / results.md                one row per run with every check
+  results.docx                            the same table as a Word document
 """
 import argparse
 import csv
@@ -19,100 +18,82 @@ import json
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
-
-load_dotenv()
-
-from checklist import CHECKS  # noqa: E402
-from interview_agent import PROMPTS, InterviewAgent  # noqa: E402
-from samples import JDS  # noqa: E402
-from word_export import results_docx  # noqa: E402
+import config
+from checklist import CHECKS
+from interview_agent import InputError, Pipeline
+from ai_client import AIError
+from samples import load, manifest
+from word_export import results_docx
 
 
-def version_label(v):
-    return v + (" (final)" if PROMPTS[v].get("final") else " (first)" if v == "v1" else "")
-
-
-def summarise(rows):
-    out = {}
-    for r in rows:
-        s = out.setdefault((r["jd"], r["version"]), {"jd": r["jd"], "version": r["version"], "passed": 0, "runs": 0})
-        s["runs"] += 1
-        s["passed"] += bool(r["passed"])
-    return list(out.values())
-
-
-def main(versions, runs=3, jd_ids=None):
+def main(versions, runs=1, sample_ids=None, auto_repair=True):
     out_dir = Path("results")
     (out_dir / "outputs").mkdir(parents=True, exist_ok=True)
-    jds = [j for j in JDS if not jd_ids or j["id"] in jd_ids]
-    agent = InterviewAgent()
+    samples = [m for m in manifest() if not sample_ids or m["id"] in sample_ids]
+    pipe = Pipeline()
+    labels = config.prompt_versions()
     rows = []
     for v in versions:
-        for jd in jds:
+        for s in samples:
             for k in range(1, runs + 1):
-                print(f"Running {v} on {jd['title']} (run {k} of {runs})...", flush=True)
-                row = {"jd": jd["title"], "version": version_label(v), "run": k}
+                print(f"Running {labels[v]['label']} on {s['label']} (run {k}/{runs})...", flush=True)
+                row = {"jd": s["label"], "version": labels[v]["label"], "run": k}
                 try:
-                    res = agent.run(jd["text"], v, expect_unclear=jd["vague"])
-                    ev = res["evaluation"]
-                    row.update(marks=[c["pass"] for c in ev["checks"]], passed=ev["pass"], error=None,
-                               steps=" -> ".join(f"{s['step']}:{'pass' if s['pass'] else 'fail ' + ','.join(s['failed'])}" for s in res["steps"]))
-                    (out_dir / "outputs" / f"{v}_{jd['id']}_run{k}.json").write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
-                except Exception as e:  # keep going; failures are part of the results
-                    row.update(marks=[False] * len(CHECKS), passed=False, error=str(e), steps="")
+                    res = pipe.run(load(s["id"]), v, auto_repair=auto_repair)
+                    cl = res["checklist"]
+                    row.update(marks=[c["pass"] for c in cl["checks"]], passed=cl["pass"], score=cl["score"],
+                               attempts=res["attempts"], first_pass=res["history"][0]["pass"], error=None)
+                    (out_dir / "outputs" / f"{v}_{s['id']}_run{k}.json").write_text(
+                        json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+                except (InputError, AIError) as e:   # keep going; errors are part of the results
+                    row.update(marks=[False] * len(CHECKS), passed=False, score=0, attempts=0, first_pass=False, error=str(e))
                 row["pass"] = row["passed"]
                 rows.append(row)
-                print(f"   -> {'PASS' if row['passed'] else 'FAIL'} {row.get('error') or row['steps']}", flush=True)
+                print(f"   -> {'ERROR ' + row['error'] if row['error'] else ('PASS' if row['passed'] else 'FAIL')}"
+                      f" score {row['score']}/{len(CHECKS)} attempts {row['attempts']}", flush=True)
 
-    summary = summarise(rows)
-    header = ["Job description", "Version", "Run"] + [c["label"] for c in CHECKS] + ["Overall", "Agent steps / error"]
+    header = ["JD", "Version", "Run"] + [c["label"] for c in CHECKS] + ["Score", "Overall", "Attempts", "Passed on attempt 1", "Error"]
     with open(out_dir / "results.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(header)
         for r in rows:
-            w.writerow([r["jd"], r["version"], r["run"]] + ["Pass" if m else "Fail" for m in r["marks"]]
-                       + ["ERROR" if r["error"] else "PASS" if r["passed"] else "FAIL", r["error"] or r["steps"]])
-
-    md = ["## Pass rate", "", "| Job description | Version | Passed | Pass rate |", "|---|---|---|---|"]
-    md += [f"| {s['jd']} | {s['version']} | {s['passed']} of {s['runs']} | {round(100 * s['passed'] / s['runs'])}% |" for s in summary]
-    md += ["", "## Every run", "", "| Job description | Version | Run | " + " | ".join(c["short"] for c in CHECKS) + " | Overall |",
-           "|---|---|---|" + "---|" * len(CHECKS) + "---|"]
+            w.writerow([r["jd"], r["version"], r["run"]] + ["PASS" if m else "FAIL" for m in r["marks"]]
+                       + [f"{r['score']}/{len(CHECKS)}", "ERROR" if r["error"] else ("PASS" if r["passed"] else "FAIL"),
+                          r["attempts"], "yes" if r["first_pass"] else "no", r["error"] or ""])
+    md = ["| JD | Version | Run | " + " | ".join(c["short"] for c in CHECKS) + " | Score | Overall | Attempts |",
+          "|---|---|---|" + "---|" * len(CHECKS) + "---|---|---|"]
     for r in rows:
-        md.append(f"| {r['jd']} | {r['version']} | {r['run']} | " + " | ".join("✓" if m else "✗" for m in r["marks"])
-                  + f" | {'ERROR' if r['error'] else 'PASS' if r['passed'] else 'FAIL'} |")
+        md.append(f"| {r['jd']} | {r['version']} | {r['run']} | " + " | ".join("PASS" if m else "FAIL" for m in r["marks"])
+                  + f" | {r['score']}/{len(CHECKS)} | {'ERROR' if r['error'] else 'PASS' if r['passed'] else 'FAIL'} | {r['attempts']} |")
     (out_dir / "results.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    (out_dir / "results.docx").write_bytes(results_docx(rows, summary=summary).getvalue())
-
+    (out_dir / "results.docx").write_bytes(results_docx(rows).getvalue())
     print("\n" + "\n".join(md))
-    for v in versions:
-        vr = [r for r in rows if r["version"] == version_label(v)]
-        print(f"{v}: {sum(r['passed'] for r in vr)} of {len(vr)} runs passed")
     print(f"\nSaved to {out_dir.resolve()}")
 
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="Score prompt versions on the sample JDs.")
-    ap.add_argument("versions", nargs="*", default=["v1", "v3"], help="prompt versions to run (default: v1 v3)")
-    ap.add_argument("--runs", type=int, default=3, help="runs per JD and version (default: 3)")
-    ap.add_argument("--jd", action="append", dest="jds", help="only run this JD id (repeatable), e.g. --jd jd2")
+    ap.add_argument("versions", nargs="*", default=["v1", "final"])
+    ap.add_argument("--runs", type=int, default=1)
+    ap.add_argument("--sample", action="append", dest="samples", help="sample id from samples/manifest.json (repeatable)")
+    ap.add_argument("--no-repair", action="store_true", help="disable the automatic repair attempt")
     a = ap.parse_args(argv)
-    bad = [v for v in a.versions if v not in PROMPTS]
+    bad = [v for v in a.versions if v not in config.selectable_versions()]
     if bad:
-        ap.error(f"Unknown version(s): {', '.join(bad)}. Use v1, v2 or v3.")
-    known = {j["id"] for j in JDS}
-    if a.jds and set(a.jds) - known:
-        ap.error(f"Unknown JD id(s): {', '.join(sorted(set(a.jds) - known))}. Use {', '.join(sorted(known))}.")
+        ap.error(f"Unknown version(s): {', '.join(bad)}. Use {', '.join(config.selectable_versions())}.")
+    known = {m["id"] for m in manifest()}
+    if a.samples and set(a.samples) - known:
+        ap.error(f"Unknown sample(s). Use {', '.join(sorted(known))}.")
     if a.runs < 1:
         ap.error("--runs must be at least 1")
     return a
 
 
 if __name__ == "__main__":
-    for stream in (sys.stdout, sys.stderr):   # Windows consoles/redirects may not handle ✓ and ✗
+    for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
     args = parse_args()
-    main(args.versions, args.runs, args.jds)
+    main(args.versions, args.runs, args.samples, not args.no_repair)
