@@ -249,13 +249,6 @@ function repairPill(result) {
   return h("span", { class: "pill" }, "Attempt 1");
 }
 
-export function warningsBlock(result) {
-  if (!result.warnings?.length && !result.judge?.summary) return null;
-  return h("div", { class: "card pad", style: null },
-    result.judge?.summary ? h("p", { class: "small" }, h("strong", {}, "Judge summary: "), result.judge.summary) : null,
-    (result.warnings || []).map((w) => h("div", { class: "notice warn", role: "note" }, icon("warn"), w)));
-}
-
 // ---------- unclear requirements ----------
 export function unclearPanel(result) {
   const list = result.unclear_requirements || [];
@@ -405,7 +398,8 @@ export function questionCard(q, { onLink, onCopy, onRegen, onLock, onUndo, onApp
           "aria-label": `${q.locked ? "Unlock" : "Lock"} question ${q.id}`, title: q.locked ? "Locked: kept by Regenerate all" : "Lock: keep this question when using Regenerate all",
           onclick: () => onLock(q) }, icon("pin"), q.locked ? "Locked" : "Lock") : null,
         onRegen ? h("button", { class: "btn small ghost regen-btn", type: "button", "aria-label": `Regenerate question ${q.id}`, "aria-haspopup": "dialog",
-          disabled: regenDisabled || null, title: regenDisabled ? "Another question is being regenerated" : "Replace this question",
+          disabled: regenDisabled || q.locked || null,
+          title: q.locked ? "Locked: unlock to regenerate" : regenDisabled ? "Another question is being regenerated" : "Replace this question",
           onclick: (e) => onRegen(q, e.currentTarget.closest(".qcard")) }, icon("refresh"), "Regenerate") : null,
         onCopy ? h("button", { class: "btn small ghost copy", type: "button", "aria-label": `Copy question ${q.id}`, onclick: () => onCopy(q) }, icon("copy"), "Copy") : null)),
     h("p", { class: "qtext", id: `q-${q.id}-${compact ? "c" : "m"}` }, q.question),

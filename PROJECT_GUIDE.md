@@ -150,7 +150,7 @@ again** (code + Judge). The fixed set is kept only if it is better; otherwise th
 This all happens **before** you see the result, so you don't have to fix the AI's mistakes yourself.
 
 **Step 7: Show the result honestly.**
-You see the questions, the scorecard, the coverage map and any warnings. When every check passes, you simply get
+You see the questions, the scorecard and the coverage map. When every check passes, you simply get
 10 questions and the final list, with no review boxes.
 **Failures are never hidden.** If a question still has a problem after 3 rounds, it stays in the review area with a
 plain-English explanation, and it is **kept out of the final interview questions** until you approve or regenerate it.
@@ -218,8 +218,8 @@ If fewer than 5 of the JD's requirements are clear, the tool doesn't write any q
 Then you choose:
 - **Add answers and generate**: your answers are added to the end of the JD, under
   "Clarifications from the hiring manager:", and the tool runs again. You can see them in the JD box.
-- **Generate anyway**: the tool writes questions without the answers. They avoid the vague parts, and a warning
-  says the JD was thin. Use this only if you can't get the answers.
+- **Generate anyway**: the tool writes questions without the answers. They avoid the vague parts, and the vague
+  phrases are listed under unclear requirements. Use this only if you can't get the answers.
 
 You can change the "5" in `.env` (`MIN_CLEAR_REQUIREMENTS`).
 

@@ -4,7 +4,7 @@ import { coveragePanel } from "./coverage.js";
 import { asPlainText, copyText, download, interviewerText, questionText, slug, toCSV, toMarkdown } from "./export.js";
 import {
   clarificationCard, emptyState, errorCard, finalSection, h, historyDrawer, icon, jdPane, loadingState, metaPills,
-  questionCard, scorecard, toast, unclearPanel, warningsBlock,
+  questionCard, scorecard, toast, unclearPanel,
 } from "./render.js";
 import { TYPE_LABEL } from "./export.js";
 import {
@@ -304,6 +304,7 @@ function doUndo(entry) {
 
 /** Small popover inside the card: reason, optional type change with a live 3/3/2 warning, Confirm / Cancel. */
 function openRegenPopover(entry, result, q, cardEl) {
+  if (q.locked) return;   // a locked question is kept as it is; unlock it to regenerate
   cardEl.querySelector(".regen-pop")?.remove();
   const reason = h("textarea", { id: `reason-${q.id}`, rows: "2", maxlength: "300", placeholder: "Optional: why replace it?" });
   const quick = ["too generic", "already asked", "make it harder", "cover a missed requirement"].map((t) =>
@@ -401,8 +402,11 @@ function renderSingle(entry, result) {
   });
   view.flash = [];
   const list = h("div", { class: "qlist" }, cards);
-  const emptyFilter = h("div", { class: "card pad empty", hidden: true }, h("p", {}, "No questions match this filter."),
-    h("p", { class: "muted small" }, "Try “All”, or switch off “Needs review only”."));
+  // Questions that still need the recruiter (a check flagged them and they are not approved).
+  const pendingQs = pendingReview(result.questions);
+  const emptyTitle = h("p", {});
+  const emptyHint = h("p", { class: "muted small" });
+  const emptyFilter = h("div", { class: "card pad empty", hidden: true, role: "status" }, emptyTitle, emptyHint);
 
   // Filters: by type, plus "needs review only". Applied by hiding cards; state lives in `view` so edits keep it.
   const onlyIssues = h("input", { type: "checkbox", id: "only-issues", checked: view.onlyIssues || null });
@@ -421,10 +425,19 @@ function renderSingle(entry, result) {
       shown += vis;
     });
     emptyFilter.hidden = shown > 0;
+    if (shown === 0) {
+      const nothingToReview = onlyIssues.checked && pendingQs.length === 0;
+      emptyTitle.textContent = nothingToReview
+        ? "Nothing needs your review: every question passed all checks or was approved."
+        : "No questions match this filter.";
+      emptyHint.textContent = nothingToReview
+        ? "Switch off “Needs review only” to see all questions."
+        : "Try “All”, or switch off “Needs review only”.";
+    }
   }
   onlyIssues.addEventListener("change", apply);
   // Questions that still need the recruiter: said here, in the review area, never in the interviewer's list.
-  const pending = pendingReview(result.questions).map((q) => `Q${q.id}`);
+  const pending = pendingQs.map((q) => `Q${q.id}`);
   const reviewNote = pending.length ? h("div", { class: "notice warn review-note", role: "note" }, icon("warn"),
     h("span", {}, `${pending.join(", ")} ${pending.length > 1 ? "need" : "needs"} your review before the interview. `
       + "Each card below explains what was found. Until you approve or regenerate "
@@ -442,23 +455,24 @@ function renderSingle(entry, result) {
   // After the first render, only cards that just changed animate (the rest stay still while you work).
   els.results.classList.toggle("static", view.rerender);
   view.rerender = true;
-  els.results.replaceChildren(
+  // Native replaceChildren() would show a null section (e.g. no warnings) as the text "null", so drop empty ones.
+  els.results.replaceChildren(...[
     h("section", { class: "card pad result-head" },
       h("div", {}, h("h2", {}, `Interview kit: ${result.role_title || "Role"}`), metaPills(result)),
       actionsBar(result, entry.jd, entry)),
     scorecard(result, CONFIG?.mixMin),
     coverage.el,
-    warningsBlock(result),
     unclearPanel(result),
     h("section", { class: "qa-layout", "aria-label": "Question review" },
       h("div", {},
         h("h2", { class: "section-title review-title" }, icon("edit"), "Review questions"),
         h("div", { class: "filters no-print", role: "group", "aria-label": "Filter questions" }, filterBtns,
           h("span", { class: "spacer" }),
-          h("label", { class: "toggle", for: "only-issues" }, onlyIssues, "Needs review only")),
+          h("label", { class: "toggle", for: "only-issues" }, onlyIssues, `Needs review only (${pendingQs.length})`)),
         reviewNote, list, emptyFilter),
       pane.el),
-    final);
+    final,
+  ].filter(Boolean));
   apply();
   window.scrollTo({ top: y });
 }
@@ -475,7 +489,6 @@ function renderCompare(entry, errors, retry) {
         h("div", { style: null }, actionsBar(r, null))),
       scorecard(r, CONFIG?.mixMin),
       coveragePanel(r).el,
-      warningsBlock(r),
       unclearPanel(r),
       h("div", { class: "qlist" }, r.questions.map((q) => questionCard(q, { compact: true }))));
   });
