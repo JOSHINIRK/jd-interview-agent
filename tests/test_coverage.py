@@ -2,7 +2,7 @@
 import pytest
 
 from conftest import FakeClient, load_fixture
-from coverage import compute_coverage, map_questions, priority_for, verify_requirements
+from coverage import assess_jd, compute_coverage, map_questions, priority_for, validate_analysis, verify_requirements
 from interview_agent import Pipeline
 from schemas import validate_generator
 
@@ -87,8 +87,29 @@ def test_pipeline_returns_coverage_without_changing_score(settings, jd, good_raw
     assert res["tokens"]["total"] > 0
 
 
+def test_analysis_reply_is_read_leniently():
+    out = validate_analysis({"is_job_description": "true", "requirements": [
+        {"text": "Good technical skills", "clear": "false", "why_unclear": "Which?", "question_to_hiring_manager": "Which tools?"},
+        {"text": "SQL", "clear": None}], "missing_information": [{"topic": "Duties", "question": "What are the duties?"}, {"topic": "x"}]})
+    assert [r["clear"] for r in out["requirements"]] == [False, True] and out["is_job_description"] is True
+    assert out["missing"] == [{"topic": "Duties", "question": "What are the duties?"}]      # items without a question dropped
+    assert validate_analysis({"requirements": [{"text": "SQL"}]})["requirements"][0]["clear"] is True   # v1 replies still work
+    assert validate_analysis({"is_job_description": False})["requirements"] == []
+
+
+def test_assess_jd_needs_enough_clear_requirements():
+    clear = [{"text": f"skill {i}"} for i in range(5)]
+    vague = [{"phrase": "Relevant experience", "why_unclear": "In what?", "question_to_hiring_manager": "Which experience?"}]
+    assert assess_jd(clear, vague, [], 5)["sufficient"]
+    thin = assess_jd(clear[:2], vague, [{"topic": "Tools", "question": "Which tools?"}], 5)
+    assert not thin["sufficient"] and thin["clear_count"] == 2 and "2 specific requirements" in thin["reason"]
+    assert [q["question"] for q in thin["questions"]] == ["Which experience?", "Which tools?"]
+    assert "main day-to-day duties" in assess_jd([], [], [], 5)["questions"][0]["question"]    # always something to ask
+
+
 def test_extractor_failure_is_graceful(settings, jd, good_raw):
     client = FakeClient([good_raw, load_fixture("judge_pass.json")], extract_reply="not json at all")
     res = Pipeline(settings, client).run(jd, "final")
     assert res["checklist"]["pass"]                                         # questions still delivered
     assert res["coverage"]["available"] is False and "unavailable" in res["coverage"]["error"].lower()
+    assert any("JD analysis step failed" in w for w in res["warnings"])        # said, not hidden

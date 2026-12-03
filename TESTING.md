@@ -11,7 +11,7 @@ the model answers differently every time, so re-run with `python bench.py v1 fin
 | Area | File | What is covered |
 |---|---|---|
 | Deterministic checks | `tests/test_checklist.py` | count (9 and 11), mix (incl. unknown labels), link exact / fuzzy 80% / invented / empty / linked to a phrase the output flagged as unclear, duplicates (Jaccard > 0.6), banned topics (11 hits + 6 normal job phrases that must NOT be flagged, e.g. "pipeline health", "race condition"), generic or short notes, schema errors, NOT_A_JOB_DESCRIPTION, Judge merge rules, failure report |
-| Pipeline | `tests/test_agent.py` | 2 calls when passing; exactly one repair with the failure list; failures shown after repair; auto-repair off; Judge failure → code-only with warning; bad JSON retried once, then a clean error; timeouts; input limits rejected before any AI call; V1 = original text + JSON contract; injection can't close `<jd>`; temperature auto-dropped; **hard deadline when the SDK hangs**; repair skipped when over budget; **worse repair keeps attempt 1** |
+| Pipeline | `tests/test_agent.py` | 2 calls when passing (3 since Part 4: the JD analysis runs first); exactly one repair with the failure list (up to 3 fix rounds since Part 4); failures shown after repair; auto-repair off; Judge failure → code-only with warning; bad JSON retried once, then a clean error; timeouts; input limits rejected before any AI call; V1 = original text + JSON contract; injection can't close `<jd>`; temperature auto-dropped; **hard deadline when the SDK hangs**; repair skipped when over budget; **worse repair keeps attempt 1** |
 | API | `tests/test_app.py` | all pages/assets served; CSP + nosniff headers; config has no secrets; sample path traversal blocked; validation codes; missing key; rate limit 429 + Retry-After; streaming progress; clean stream errors; unexpected errors not leaked; check endpoint; upload; Word export |
 
 Fixture files with deliberately bad outputs: `tests/fixtures/bad_*.json`, `not_a_jd.json`, `judge_fail.json`.
@@ -157,3 +157,82 @@ Tick these in the browser before a demo. Results recorded from 2026-12-02 runs (
 - **Question stability is low** (4.3 of 10 repeat between runs). The tool gives different questions each time, which is good for variety and bad for repeatability.
 - **Coverage is modest** (40–56% in these runs): 10 questions can't cover 25 extracted requirements. That's expected, and it's why coverage is informational.
 - These are 1–3 runs each. Use the Consistency test with 5–10 runs before quoting numbers.
+
+---
+
+# Part 3: Automatic per-question fix, review and the final list (2026-12-03)
+
+The Consistency test from Part 2 was removed from the app after these runs (`tests/test_consistency.py` deleted);
+use evaluate.html with several runs per JD, or `bench.py --runs N`, for repeated runs.
+
+## 10. Automated tests
+
+`python -m pytest` → **129 passed**. `node --test tests/js/*.test.mjs` → **13 passed**.
+
+| Area | File | What is covered |
+|---|---|---|
+| Fix targets | `tests/test_checklist.py` | which questions each bad fixture targets (link 1, 2; duplicates → only the later Q10; banned 3, 6, 8; generic notes 1–3); count and a short mix are set-level (whole-set repair); the exact problem text is carried; advisories are never targets; duplicate issues carry the pair ids |
+| Pipeline | `tests/test_agent.py` | flagged questions replaced one by one (only those ids, `<problems_to_fix>` and `<unclear_requirements>` sent, REPLACE not REPAIR mode), the Judge re-checks the full set, `auto_fix` recorded; a fix that doesn't help is kept for review with a warning; duplicate pair → only the later question; set-level failure → whole-set repair, then per-question fix (6 calls); fix call error → questions kept for review; a worse whole-set repair is still rejected, and the fix then works from attempt 1 |
+| Regenerate | `tests/test_regenerate.py` | the card's current problems (not advisories) and the unclear phrases are sent; approval reset on the regenerated question, kept on others |
+| Word | `tests/test_app.py` | interviewer copy holds only ready questions (passed, or approved), renumbered, with no review notes; an approved personal-topic question is still excluded |
+| Front end | `tests/js/review.test.mjs` | ready = passed or approved, advisories never block; approve toggles on/off; personal topic from the code scan can't be approved (even if the flag is forced); interviewer copy; status words |
+
+## 11. Browser check (headless Edge, fake AI client, no API calls)
+
+Scenario: attempt 1 had personal-topic questions Q3, Q6, Q8 and a Judge flag on Q2. The automatic fix replaced all four;
+the new Q2 was linked to "basic statistics", which the kit flagged as unclear (rule 7).
+
+- 4 AI calls (generate, Judge, fix, Judge). Meta pill "Auto-fixed Q3, Q6, Q8"; scores 4/6 → 5/6.
+- No "N issue(s)" badges on any card. Q3, Q6, Q8 show "Auto-fixed"; only Q2 has the amber **Needs review** box, explaining
+  "Based on a vague requirement…" with the code check's reason underneath.
+- Review note above the cards names Q2. **Final interview questions**: 9 before approval (Q2 left out), 10 after
+  **Approve for interview**, 9 again after **Withdraw approval**. "Needs review only" shows just Q2.
+- Light and dark mode checked. **0 console errors.**
+
+Not yet tested: real AI runs of the fix step (how often it resolves rule-7, duplicate and notes failures), and a printed copy.
+
+---
+
+# Part 4: JD analysis first, clarification, fix rounds (2026-12-03)
+
+What changed: the JD is analysed before any question is written (`requirements_v2.md`); a JD with fewer than
+`MIN_CLEAR_REQUIREMENTS` (5) clear requirements gets a clarification card instead of questions; the Final prompt
+is now v5 and gets the analysis; failing questions are fixed in up to `MAX_FIX_ROUNDS` (3) rounds, each re-checked
+in full; a short mix is fixed by retyping single questions.
+
+## 12. Automated tests
+
+`python -m pytest` → **143 passed**. `node --test tests/js/*.test.mjs` → **14 passed**. No AI calls (fake client).
+
+| Area | File | What is covered |
+|---|---|---|
+| JD analysis | `tests/test_coverage.py` | the analysis reply is read leniently ("true"/"false" strings accepted, missing `clear` = clear so v1-style replies still work, missing-information items without a question dropped); enough clear requirements → sufficient; too few → not sufficient, with the vague phrases' and missing topics' questions (a general question if there are none); extractor failure → "JD analysis step failed" warning and coverage unavailable |
+| Fix plan | `tests/test_checklist.py` | a short mix is no longer set-level: single questions are retyped (unknown types first, then the most over-represented type, flagged questions preferred); a wrong count is still set-level |
+| Pipeline | `tests/test_agent.py` | vague JD → `needsClarification`, **no Generator call**; "Generate anyway" writes questions with a warning; not-a-JD caught by the analysis before generating; analysis timeout/outage stops the run at once (no second long wait); Final gets `<jd_analysis>`, V1 doesn't; vague phrases join `unclear_requirements`, so rule 7 catches a question linked to one; wrong count → whole-set repair (with the analysis); short mix → single questions retyped; fix rounds repeat until every question passes; `MAX_FIX_ROUNDS=0` turns fixing off; a fix that doesn't help stops after 3 rounds (8 calls) with a warning; a worse repair keeps the better attempt |
+| API | `tests/test_app.py` | stream steps start with the analysis (`read`) before `generate`; `/api/generate` returns the clarification for a vague JD, and `allowVague: true` skips it |
+| Front end | `tests/js/review.test.mjs` | clarification answers are added to the end of the JD under one heading (line breaks flattened, empty answers skipped, nothing answered → no rerun, a second round appends) |
+
+## 13. Browser check (headless Edge, fake AI client, no API calls)
+
+**A) Fix rounds.** Attempt 1 had personal-topic questions Q3, Q6, Q8 and a Judge flag on Q2. Round 1 fixed Q3, Q6,
+Q8, but its new Q2 was linked to "basic statistics", a vague phrase (rule 7). Round 2 fixed Q2.
+
+- 1 analysis call + 6 AI calls (generate, Judge, fix, Judge, fix, Judge). Meta pills "Final (v5)",
+  "Auto-fixed Q2, Q3, Q6, Q8", "Scores: 4/6 → 5/6 → 6/6".
+- **PASS 6/6**. 0 cards needing review, no review note. **Final interview questions: 10**, buttons Copy, Word, Print.
+  The final list contains none of "Needs review", "issue", "Regenerate", "Approve", "Judge".
+- Print from the final section: only the final list is visible.
+
+**B) Clarification.** The first analysis found 2 clear requirements, 1 vague phrase and 1 missing topic.
+
+- The card "A few details are needed before writing questions" appeared with **0 Generator calls**, the reason
+  ("This JD names 2 specific requirements… At least 5 are needed…"), what is already clear, and 2 questions for
+  the hiring manager. Focus moved to the first answer box.
+- "Add answers and generate" with nothing typed → toast "Answer at least one question, or use Generate anyway."
+- After answering, the JD box ended with "Clarifications from the hiring manager: / - basic statistics: … /
+  - Other details: …", the run repeated (2nd analysis, Generator, Judge) and gave **PASS 6/6 with 10 final questions**.
+- **0 console errors** in both flows.
+
+Not yet tested with the real AI: how often the analysis calls a usable JD "too vague" (or a thin one "enough"),
+whether 5 is the right threshold, how many fix rounds real runs need, and the extra time the analysis step adds.
+The V1 vs Final numbers in Parts 1–2 were measured with Final v4 and one repair; re-run `bench.py v1 final` for current numbers.

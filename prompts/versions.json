@@ -1,5 +1,5 @@
 {
-  "_comment": "Registry of prompt versions. 'selectable' versions appear in the UI/API. 'append_contract' adds prompts/output_contract.md (JSON shape only, no quality rules) so a prompt that does not define a JSON shape can still be scored. Archived versions are kept for the prompt log only: they were written for the old schema.",
+  "_comment": "Registry of prompt versions. 'selectable' versions appear in the UI/API. 'append_contract' adds prompts/output_contract.md (JSON shape only, no quality rules) so a prompt that does not define a JSON shape can still be scored. 'analysis' sends the <jd_analysis> block (checked requirements, clear vs vague) to the Generator. Archived versions are kept for the prompt log only.",
   "default": "final",
   "generator": {
     "v1": {
@@ -20,16 +20,23 @@
       "selectable": false,
       "append_contract": true
     },
-    "final": {
+    "v4": {
       "file": "generator_v4.md",
-      "label": "Final (v4)",
-      "selectable": true,
+      "label": "V4 (archived)",
+      "selectable": false,
       "append_contract": false
+    },
+    "final": {
+      "file": "generator_v5.md",
+      "label": "Final (v5)",
+      "selectable": true,
+      "append_contract": false,
+      "analysis": true
     }
   },
   "judge": "judge_v1.md",
   "repair": "repair_v1.md",
   "contract": "output_contract.md",
-  "requirements": "requirements_v1.md",
-  "regenerate": "regenerate_v1.md"
+  "requirements": "requirements_v2.md",
+  "regenerate": "regenerate_v2.md"
 }

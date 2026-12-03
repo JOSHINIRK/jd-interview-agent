@@ -74,6 +74,24 @@ def test_regenerate_replaces_only_the_target(settings, jd, good_raw):
     assert len(client.calls) == 2                                   # generator + judge on the full set
 
 
+def test_regenerate_sends_the_problems_and_resets_approval(settings, jd, good_raw):
+    qs = current(good_raw)
+    qs[3]["issues"] = [{"check": "linked", "label": "Linked", "source": "code", "advisory": False,
+                        "reason": "Linked to \"basic statistics\", which this output itself flagged as unclear"},
+                       {"check": "mix", "label": "Mix", "source": "judge (advisory)", "advisory": True, "reason": "type?"}]
+    qs[3]["approved"] = True
+    qs[4]["approved"] = True
+    unclear = [{"phrase": "basic statistics", "why_unclear": "Which methods?", "question_to_hiring_manager": "Which?"}]
+    client = FakeClient([{"questions": [NEW_Q4]}, JUDGE_OK])
+    res = Pipeline(settings, client).regenerate(jd, "final", qs, [4], unclear=unclear)
+    sent = client.calls[0]["input"]
+    assert "<problems_to_fix>\nid 4:\n- Linked (code): Linked to \"basic statistics\"" in sent
+    assert "type?" not in sent                                      # advisories are not problems
+    assert "<unclear_requirements>\n- basic statistics" in sent
+    assert "approved" not in res["questions"][3]                    # a new question needs its own review
+    assert res["questions"][4]["approved"] is True                  # other approvals are kept
+
+
 def test_regenerate_regression_is_marked_not_hidden(settings, jd, good_raw):
     bad = {**NEW_Q4, "question": "Are you married, and how would you run data quality checks?"}
     client = FakeClient([{"questions": [bad]}, JUDGE_OK])

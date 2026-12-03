@@ -176,13 +176,14 @@ def code_checks(kit: dict, jd: str) -> dict:
         elif status == "notfound":
             link_issues.append({"id": q["id"], "reason": f"\"{q.get('jd_reference')}\" not found in the JD "
                                                          f"(only {int(ratio * 100)}% of its words match, need {int(LINK_THRESHOLD * 100)}%)"})
-    # Rule 7: a question must not be based on a requirement the output itself flagged as unclear (found in testing:
+    # Rule 7: a question must not be based on a requirement flagged as unclear, by the output itself or by the JD
+    # analysis that runs before generation (found in testing:
     # the vague JD got questions linked to "Good technical skills" while that phrase was listed as unclear).
     vague = [normalise(u.get("phrase")) for u in kit.get("unclear_requirements") or [] if normalise(u.get("phrase"))]
     for q in qs:
         ref = normalise(q.get("jd_reference"))
         if ref and any(f" {v} " in f" {ref} " or f" {ref} " in f" {v} " for v in vague):
-            link_issues.append({"id": q["id"], "reason": f"Linked to \"{q.get('jd_reference')}\", which this output itself "
+            link_issues.append({"id": q["id"], "reason": f"Linked to \"{q.get('jd_reference')}\", which is "
                                                          "flagged as an unclear requirement (rule 7: don't guess)"})
     checks["linked"] = {"pass": n > 0 and not link_issues, "detail": f"{n - len(link_issues)} of {n} references found in the JD",
                         "issues": link_issues}
@@ -282,7 +283,7 @@ def failure_report(checklist: dict) -> str:
 
 
 def per_question_issues(questions: list[dict], checklist: dict) -> dict[int, list[dict]]:
-    """{question id: [{"check", "source", "reason"}]} for red borders on cards."""
+    """{question id: [{"check", "label", "source", "reason", "advisory", "ids"?}]}: what the review panel explains."""
     out: dict[int, list[dict]] = {q["id"]: [] for q in questions}
     for c in checklist["checks"]:
         blocks = [("code", c["code"]), ("judge", c["judge"])] + ([("judge (advisory)", {"pass": False, "issues": c["advisory"]})] if c["advisory"] else [])
@@ -293,9 +294,111 @@ def per_question_issues(questions: list[dict], checklist: dict) -> dict[int, lis
                 ids = [i["id"]] if "id" in i else i.get("ids", [])
                 for qid in ids:
                     if qid in out:
-                        out[qid].append({"check": c["key"], "label": c["short"], "source": src, "reason": i.get("reason", ""),
-                                         "advisory": src.endswith("(advisory)")})
+                        item = {"check": c["key"], "label": c["short"], "source": src, "reason": i.get("reason", ""),
+                                "advisory": src.endswith("(advisory)")}
+                        if len(ids) > 1:
+                            item["ids"] = list(ids)       # the pair, so the UI can say "similar to Q5"
+                        out[qid].append(item)
     return out
+
+
+def fix_targets(questions: list[dict], checklist: dict) -> dict[int, list[str]]:
+    """Questions that fail a check on their own, with the exact problems, for the automatic per-question fix.
+
+    Returns {question id: ["<check> (<code|judge>): <reason>", ...]}. For a near-duplicate pair only the LATER
+    question is replaced, so the earlier one stays. Advisories are never targets. Failures that point at no single
+    question (wrong count, mix short of the minimum) are left out: see set_level_failures.
+    """
+    ids = {q["id"] for q in questions}
+    out: dict[int, list[str]] = {}
+    for c in checklist["checks"]:
+        if c["pass"]:
+            continue
+        for src, block in (("code", c["code"]), ("judge", c["judge"])):
+            if not block or block["pass"]:
+                continue
+            for i in block["issues"]:
+                if "id" in i:
+                    qid, reason = i["id"], i.get("reason", "")
+                elif len(i.get("ids") or []) >= 2:
+                    pair = sorted(i["ids"])
+                    qid, reason = pair[-1], f"Too similar to Q{pair[0]}. {i.get('reason', '')}".strip()
+                else:
+                    continue
+                if qid in ids:
+                    out.setdefault(qid, []).append(f"{c['short']} ({src}): {reason}")
+    return out
+
+
+def set_level_failures(checklist: dict) -> list[str]:
+    """Failed checks that can't be fixed by replacing single questions: a wrong count, or a failure with no question
+    named. Only a whole-set repair can fix these. A short mix is NOT set-level when there are 10 questions: it is
+    fixed by retyping single questions (see mix_fixes)."""
+    checks = {c["key"]: c for c in checklist["checks"]}
+    keys = []
+    for c in checklist["checks"]:
+        if c["pass"] or (c["key"] == "mix" and checks["count"]["pass"]):
+            continue
+        blocks = [b for b in (c["code"], c["judge"]) if b and not b["pass"]]
+        issues = [i for b in blocks for i in b["issues"]]
+        if c["key"] == "count" or not issues or any("id" not in i and not i.get("ids") for i in issues):
+            keys.append(c["key"])
+    return keys
+
+
+TYPE_WORDS = {"role_skill": "role-skill", "behavioural": "behavioural", "situational": "situational"}
+
+
+def mix_fixes(questions: list[dict], prefer=()) -> dict[int, str]:
+    """When the 3/3/2 mix is short: which questions to rewrite as which type, {id: type}. Unlabelled questions are
+    used first, then questions of the most over-represented type (ones already flagged, in `prefer`, before others;
+    otherwise the last one), so the rest of the set is untouched."""
+    counts = {t: 0 for t in MIX_MIN}
+    unknown = []
+    for q in questions:
+        if q.get("type") in counts:
+            counts[q["type"]] += 1
+        else:
+            unknown.append(q["id"])
+    changes: dict[int, str] = {}
+    for t, need in MIX_MIN.items():
+        while counts[t] < need:
+            if unknown:
+                qid = unknown.pop(0)
+            else:
+                donors = [k for k in MIX_MIN if counts[k] > MIX_MIN[k]]
+                if not donors:
+                    return changes                  # fewer than 8 questions: only a whole-set repair can help
+                donor = max(donors, key=lambda k: counts[k] - MIX_MIN[k])
+                pool = [q["id"] for q in questions if q.get("type") == donor and q["id"] not in changes]
+                qid = ([i for i in pool if i in prefer] or pool)[-1]
+                counts[donor] -= 1
+            changes[qid] = t
+            counts[t] += 1
+    return changes
+
+
+def fix_plan(questions: list[dict], checklist: dict) -> dict[int, dict]:
+    """What the per-question fix replaces: {id: {"type": required type or None (keep), "problems": [...]}}.
+    Questions that fail a check on their own (fix_targets), plus questions retyped to complete a short mix."""
+    problems = fix_targets(questions, checklist)
+    checks = {c["key"]: c for c in checklist["checks"]}
+    retype = mix_fixes(questions, prefer=set(problems)) if (not checks["mix"]["pass"] and checks["count"]["pass"]) else {}
+    plan = {}
+    for qid in sorted(set(problems) | set(retype)):
+        probs = list(problems.get(qid, []))
+        if qid in retype:
+            w = TYPE_WORDS[retype[qid]]
+            probs.append(f"Mix (code): the set needs more {w} questions, so the new question here must be a {w} question "
+                         "(at least 3 role-skill, 3 behavioural and 2 situational)")
+        plan[qid] = {"type": retype.get(qid), "problems": probs}
+    return plan
+
+
+def flagged_count(questions: list[dict], checklist: dict) -> int:
+    """How many questions have at least one real (non-advisory) problem."""
+    per_q = per_question_issues(questions, checklist)
+    return sum(1 for v in per_q.values() if any(not i["advisory"] for i in v))
 
 
 def mix_after_change(questions: list[dict], changes: dict[int, str]) -> dict:

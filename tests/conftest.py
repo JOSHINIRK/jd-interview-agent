@@ -41,15 +41,17 @@ EXTRACTOR_MARK = "You extract the requirements"
 class FakeClient:
     """Mimics client.responses.create. Replies are dicts (sent as JSON), strings (sent raw) or exceptions (raised).
 
-    The requirement extractor runs in parallel with the Generator, so its calls are answered from `extract_reply`
-    (default: no requirements) and recorded in `extract_calls`, keeping the main reply queue deterministic.
+    The JD analysis (requirement extractor) calls are answered from `extract_reply` and recorded in `extract_calls`,
+    keeping the main reply queue (Generator, Judge, fixes) deterministic.
     """
 
     def __init__(self, replies, extract_reply=None):
         self.replies = list(replies)
         self.calls = []
         self.extract_calls = []
-        self.extract_reply = {"requirements": []} if extract_reply is None else extract_reply
+        # Default JD analysis: the data-analyst requirements (5 clear ones verify in jd_data_analyst.txt: enough to
+        # write questions). Pass extract_reply to test a vague JD, a non-JD or a failing analysis.
+        self.extract_reply = load_fixture("requirements_data_analyst.json") if extract_reply is None else extract_reply
         self.responses = SimpleNamespace(create=self._create)
 
     def _create(self, **kwargs):

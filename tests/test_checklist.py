@@ -1,8 +1,8 @@
 """Unit tests for the deterministic checks, using fixture files with deliberately bad outputs."""
 import pytest
 
-from checklist import (code_checks, failure_report, generic_bullets, jaccard, link_match, merge,
-                       per_question_issues, unclear_in_jd, banned_topics)
+from checklist import (code_checks, failure_report, fix_plan, fix_targets, flagged_count, generic_bullets, jaccard,
+                       link_match, merge, mix_fixes, per_question_issues, set_level_failures, unclear_in_jd, banned_topics)
 from conftest import load_fixture
 from schemas import NotAJobDescription, SchemaError, normalise_type, validate_generator, validate_judge
 
@@ -195,6 +195,56 @@ def test_per_question_issues(jd):
     cl = merge(code_checks(kit, jd), None)
     per = per_question_issues(kit["questions"], cl)
     assert per[5] and per[10] and not per[1]
+    assert per[10][0]["ids"] == [5, 10]                             # the pair, so the card can say "similar to Q5"
+
+
+# ---------- what the automatic fix targets ----------
+@pytest.mark.parametrize("name,targets,set_level", [
+    ("good_output.json", [], []),
+    ("bad_link.json", [1, 2], []),
+    ("bad_duplicates.json", [10], []),                              # only the LATER question of the pair
+    ("bad_banned.json", [3, 6, 8], []),
+    ("bad_generic_notes.json", [1, 2, 3], []),
+    ("bad_mix.json", [7], []),                                      # unlabelled Q7; the short mix is fixed by retyping
+    ("bad_count_9.json", [], ["count", "mix"]),
+])
+def test_fix_targets_and_set_level_failures(jd, name, targets, set_level):
+    kit = validate_generator(load_fixture(name))
+    cl = merge(code_checks(kit, jd), None)
+    assert sorted(fix_targets(kit["questions"], cl)) == targets
+    assert set_level_failures(cl) == set_level
+
+
+def test_fix_targets_carry_the_exact_problem(jd):
+    kit = validate_generator(load_fixture("bad_duplicates.json"))
+    problems = fix_targets(kit["questions"], merge(code_checks(kit, jd), None))
+    assert problems[10][0].startswith("No dups (code): Too similar to Q5.")
+    kit = validate_generator(load_fixture("bad_banned.json"))
+    cl = merge(code_checks(kit, jd), None)
+    assert "Personal topic (marriage / family)" in fix_targets(kit["questions"], cl)[3][0]
+    assert flagged_count(kit["questions"], cl) == 3
+
+
+def test_short_mix_is_fixed_by_retyping_single_questions(jd):
+    kit = validate_generator(load_fixture("bad_mix.json"))          # 7 role-skill, 2 behavioural, 0 situational, 1 unlabelled
+    plan = fix_plan(kit["questions"], merge(code_checks(kit, jd), None))
+    assert {q: p["type"] for q, p in plan.items()} == {7: "behavioural", 9: "situational", 10: "situational"}
+    assert "Type 'Misc'" in plan[7]["problems"][0] and "must be a behavioural question" in plan[7]["problems"][-1]
+
+
+def test_mix_fixes_prefers_questions_that_are_already_flagged():
+    qs = [{"id": i, "type": "role_skill"} for i in range(1, 6)] + [{"id": i, "type": "behavioural"} for i in range(6, 11)]
+    assert mix_fixes(qs) == {10: "situational", 5: "situational"}          # last of each over-represented type
+    assert mix_fixes(qs, prefer={2, 7}) == {7: "situational", 2: "situational"}
+    assert mix_fixes([{"id": 1, "type": "role_skill"}] * 3) == {}           # too few questions: needs a whole repair
+
+
+def test_advisories_are_never_fix_targets(jd, good_raw):
+    kit = validate_generator(good_raw)
+    judge = load_fixture("judge_pass.json")
+    judge["checks"]["specific_notes"]["issues"] = [{"id": 2, "reason": "could name a metric"}]
+    cl = merge(code_checks(kit, jd), validate_judge(judge))
+    assert cl["pass"] and fix_targets(kit["questions"], cl) == {} and flagged_count(kit["questions"], cl) == 0
 
 
 def test_unclear_phrases_checked_against_jd(jd, good_raw):

@@ -39,15 +39,10 @@
       <fieldset id="version-set"><legend>Prompt versions</legend></fieldset>
       <fieldset>
         <legend>Options</legend>
-        <label class="toggle"><input type="checkbox" id="auto-repair" checked> Auto-repair once</label>
+        <label class="toggle"><input type="checkbox" id="auto-repair" checked> Auto-repair</label>
+        <label class="toggle"><input type="checkbox" id="ask-clarify" checked> Ask for clarification when a JD is too vague</label>
         <label class="toggle" for="runs">Runs per JD and version
           <select id="runs"><option>1</option><option>2</option><option>3</option></select></label>
-      </fieldset>
-      <fieldset>
-        <legend>Consistency mode</legend>
-        <label class="toggle"><input type="checkbox" id="cons-mode"> Run each JD several times and show pass RATES</label>
-        <label class="toggle" for="cons-n">Runs each
-          <select id="cons-n"><option>3</option><option selected>5</option><option>10</option></select></label>
       </fieldset>
       <p class="muted small" id="cost-note"></p>
       <div class="actions-row">

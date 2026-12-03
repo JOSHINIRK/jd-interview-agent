@@ -5,7 +5,8 @@ Run:  python app.py   then open http://127.0.0.1:5000
 API
   GET  /api/config            prompt versions, checks, limits, samples (no secrets)
   GET  /api/samples/<id>      cleaned text of a sample JD from /samples
-  POST /api/generate          {jd, promptVersion, autoRepair?} -> full result JSON
+  POST /api/generate          {jd, promptVersion, autoRepair?, allowVague?} -> full result JSON, or
+                              {needsClarification: true, clarification} when the JD is too vague (allowVague skips that)
   POST /api/generate/stream   same input; streams progress events (NDJSON), last line is the result or error
   POST /api/check             re-run only the deterministic code checks on a set of questions (no AI, free)
   POST /api/extract           read JD text from an uploaded PDF / Word / text file
@@ -23,7 +24,6 @@ from flask import Flask, Response, jsonify, request, send_file, send_from_direct
 import config
 from ai_client import AIError
 from checklist import CHECKS, MIX_MIN, RULES, code_checks
-from consistency import DEFAULT_RUNS, MAX_RUNS, MIN_RUNS, run_consistency
 from interview_agent import InputError, Pipeline, validate_jd
 from jd_files import ALLOWED, FileError, extract_text
 from samples import SAMPLES_DIR, load as load_sample, manifest
@@ -124,7 +124,7 @@ def api_config():
         "keySet": settings.key_set,
         "limits": {"minChars": settings.min_jd_chars, "maxChars": settings.max_jd_chars,
                    "timeoutS": settings.timeout_s, "perMinute": settings.rate_limit_per_min,
-                   "consistencyRuns": {"min": MIN_RUNS, "max": MAX_RUNS, "default": DEFAULT_RUNS}},
+                   "maxFixRounds": settings.max_fix_rounds, "minClearRequirements": settings.min_clear_requirements},
         "samples": manifest(),
         "upload": {"types": list(ALLOWED), "maxMb": MAX_UPLOAD_MB},
     })
@@ -142,7 +142,8 @@ def read_generate_request():
     jd = validate_jd(data.get("jd"), settings)
     if not settings.key_set:
         raise InputError("No OpenAI API key on the server. Add OPENAI_API_KEY to .env and restart.", "NO_KEY", 500)
-    return {"jd": jd, "version": version, "auto_repair": data.get("autoRepair", True) is not False}
+    return {"jd": jd, "version": version, "auto_repair": data.get("autoRepair", True) is not False,
+            "clarify": data.get("allowVague") is not True}      # allowVague: "Generate anyway" for a vague JD
 
 
 def rate_limited(cost: int = 1):
@@ -173,7 +174,8 @@ def run_safely(args, on_event=None, fn=None):
     try:
         if fn is not None:
             return fn(), 200
-        return get_pipeline().run(args["jd"], args["version"], args["auto_repair"], on_event=on_event), 200
+        return get_pipeline().run(args["jd"], args["version"], args["auto_repair"], on_event=on_event,
+                                  clarify=args.get("clarify", True)), 200
     except InputError as e:
         return {"error": str(e), "code": e.code}, e.status
     except AIError as e:
@@ -280,47 +282,6 @@ def regenerate_unlocked():
     return jsonify(body), status
 
 
-# ---------- consistency test ----------
-@app.post("/api/consistency")
-def consistency():
-    """Run the SAME JD N times: {jd, promptVersion, runs (2-10, default 5), autoRepair?}. Streams NDJSON:
-    run_start / progress / run_done events, then {"type": "summary", ...} or {"type": "error", ...}."""
-    data = request.get_json(silent=True)
-    try:
-        args = read_generate_request()
-        runs = int((data or {}).get("runs") or DEFAULT_RUNS)
-    except InputError as e:
-        return err(str(e), e.status, e.code)
-    except (TypeError, ValueError):
-        return err("runs must be a number.", 400, "BAD_RUNS")
-    if not MIN_RUNS <= runs <= MAX_RUNS:
-        return err(f"runs must be between {MIN_RUNS} and {MAX_RUNS}.", 400, "BAD_RUNS")
-    limited = rate_limited(cost=runs)      # each run is a full pipeline, so it costs `runs` requests
-    if limited:
-        return limited
-    events = queue.Queue()
-    cancelled = threading.Event()
-
-    def worker():
-        body, status = run_safely(None, fn=lambda: run_consistency(
-            get_pipeline(), args["jd"], args["version"], runs, on_event=events.put, cancelled=cancelled,
-            auto_repair=args["auto_repair"]))
-        events.put({"type": "summary", **body} if status == 200 else {"type": "error", "status": status, **body})
-        events.put(None)
-
-    threading.Thread(target=worker, daemon=True).start()
-
-    def stream():
-        try:
-            while (item := events.get()) is not None:
-                yield json.dumps(item, ensure_ascii=False) + "\n"
-        finally:
-            cancelled.set()     # browser closed or pressed Stop: finish the current run, then stop (no wasted calls)
-
-    return Response(stream_with_context(stream()), mimetype="application/x-ndjson",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-
-
 @app.post("/api/check")
 def check_only():
     data = request.get_json(silent=True) or {}
@@ -353,18 +314,19 @@ def too_large(_e):
 
 @app.post("/api/word")
 def word():
-    from word_export import questions_docx
+    from word_export import interviewer_docx, questions_docx
     data = request.get_json(silent=True) or {}
     result = data.get("result")
     if not isinstance(result, dict) or not isinstance(result.get("questions"), list):
         return err("Nothing to export yet.", 400, "NOTHING")
     slug = "".join(ch if ch.isalnum() else "-" for ch in str(result.get("role_title") or "role").lower()).strip("-")[:40] or "role"
+    interviewer = data.get("mode") == "interviewer"         # only ready questions, no review notes
     try:
-        buf = questions_docx(result)
+        buf =interviewer_docx(result) if interviewer else questions_docx(result)
     except Exception:
         log.exception("Word export failed")
         return err("Couldn't build the Word file.", 500, "EXPORT_FAILED")
-    return send_file(buf, as_attachment=True, download_name=f"interview-questions-{slug}.docx",
+    return send_file(buf, as_attachment=True, download_name=f"interview-questions-{slug}{'-interviewer' if interviewer else ''}.docx",
                      mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 

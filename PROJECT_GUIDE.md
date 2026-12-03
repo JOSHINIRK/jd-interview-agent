@@ -1,8 +1,8 @@
 # The Interview Questions Assistant: A Plain-English Guide
 
 This guide explains the whole project in simple words. You don't need to know programming to follow it.
-Read it once before your demo, and keep the **Demo script** (section 14) and the **Questions people may ask**
-(section 15) open while you present.
+Read it once before your demo, and keep the **Demo script** (section 13) and the **Questions people may ask**
+(section 14) open while you present.
 
 ---
 
@@ -11,16 +11,20 @@ Read it once before your demo, and keep the **Demo script** (section 14) and the
 A company writes a **job description** (a "JD"), for example "We need a Data Analyst who knows SQL and Power BI…".
 Before interviewing people for that job, a recruiter has to think up good interview questions. This tool does
 that for them. You paste the job description, press one button, and you get **10 interview questions**. Each
-question comes with a short note saying **what a good answer sounds like**. Then the tool **checks its own work**
-and tells you honestly whether it did a good job.
+question comes with a short note saying **what a good answer sounds like**. The tool **checks its own work and
+fixes its own mistakes** before showing you anything, and tells you honestly if something is still wrong. If the
+job description is too vague, it **asks you for the missing details** instead of guessing.
 
 **A simple way to picture it:**
 Think of a restaurant kitchen.
+- First the chef **reads the whole order**. If it just says "something nice", the chef **asks what you want**
+  instead of guessing (the tool analyses the JD and asks you if it's too vague).
 - The **chef** cooks the dish (an AI writes the questions).
 - A **kitchen inspector with a checklist** checks things that can be measured, like "are there exactly 10
   plates?" (computer code checks the questions).
 - A **food critic** tastes the dish and gives an opinion (a second, separate AI reviews the questions).
-- If something is wrong, the dish goes **back to the chef once** to be fixed.
+- If something is wrong, that plate goes **back to the chef** to be fixed, and the inspector and critic check the
+  whole meal again. This can happen up to 3 times.
 - Then it's served to you with an honest **report card**. If something is still wrong, the report card says so.
 
 ---
@@ -42,7 +46,7 @@ This tool writes the questions quickly, and it is built to catch exactly these m
 When you open the app in your browser, you'll see:
 
 1. **A colourful header** (purple → pink → orange) with:
-   - **Prompt** menu: choose **V1 (original)** or **Final (v4)**. These are two versions of the instructions given to the AI. More in section 11.
+   - **Prompt** menu: choose **V1 (original)** or **Final (v5)**. These are two versions of the instructions given to the AI. More in section 10.
    - **History**: your last 10 runs, saved in your browser.
    - **Batch evaluation**: a separate page for testing many job descriptions at once.
    - **Dark mode** button.
@@ -51,19 +55,23 @@ When you open the app in your browser, you'll see:
    - A live **character and word count**, and a message like "Looks like a job description" or "Too short".
    - **Sample buttons** (Clear JD, Vague JD, Technical JD, Non-technical JD) that fill the box with example JDs.
    - **Compare mode**: runs V1 and Final side by side.
-   - **Auto-repair**: lets the tool fix its own mistakes once.
+   - **Auto-fix**: if a question fails a check, the tool replaces that question and checks the set again
+     (up to 3 rounds). Leave it ticked.
    - **Generate questions** button (shortcut: Ctrl + Enter).
    - **Upload** a PDF, Word or text file instead of pasting.
-   - **Consistency test** with a "Runs" selector (3, 5 or 10). More in section 10.
 
 3. **The results** that appear after you press Generate:
-   - A **live progress tracker**: Reading JD → Writing questions → Running checks → Judge reviewing → Mapping coverage → Done.
+   - A **live progress tracker**: Analysing JD → Writing questions → Running checks → Judge reviewing → Mapping coverage → Done.
+   - **Or**, if the JD is too vague, a card titled **"A few details are needed before writing questions"** (section 7).
    - A big **PASS or FAIL badge** with a score like "6/6 checks".
    - **Six check chips** (green = passed, red = failed). Click one to see the details.
    - A small **donut chart** showing the mix of question types.
    - The **Coverage map**: which parts of the JD got a question.
    - **Unclear requirements**: yellow cards for vague parts of the JD.
-   - The **10 question cards** with the **JD preview** beside them.
+   - The **10 question cards** with the **JD preview** beside them. A card that failed a check has an amber
+     **Needs review** box that says, in plain words, what was found.
+   - **Final interview questions**: only the questions that passed, or that you approved. This is the list for the
+     interviewer, with **Copy**, **Word** and **Print** buttons.
 
 **Colours mean the same thing everywhere:**
 | Colour | Meaning |
@@ -74,6 +82,7 @@ When you open the app in your browser, you'll see:
 | Green with a ✓ | Passed |
 | Red with an ✗ | Failed |
 | Amber/yellow with a ⚠ | Warning: look at this, but it doesn't fail the score |
+| Amber box on a question card | **Needs review**: a check flagged this question; the box explains why |
 
 Every colour also comes with an icon and words, so colour-blind users can read it too.
 
@@ -104,30 +113,47 @@ Before spending any money on AI, the tool checks what you pasted:
 - Is it shorter than 150 characters? → "That doesn't look like a job description."
 - Is it longer than 15,000 characters? → "Too long. Remove the company history and benefits."
 
-**Step 2: The Generator writes the questions.**
-The first AI (the "Generator") reads the job description and writes 10 questions. It's told to reply in a
-strict, machine-readable format (called **JSON**, which is like a neatly filled-in form), so the program can
-read every part of the answer reliably. If the AI's reply is messy and can't be read, the tool asks **once more**.
-If it fails again, you get a clear error message instead of garbage.
+**Step 2: Analyse the whole JD first.**
+Before any question is written, an AI call reads the **whole** job description and lists every requirement
+(skills, duties, qualifications). It marks each one **clear** ("SQL queries using window functions") or
+**vague** ("good technical skills"), and notes anything important that is missing. Code then checks that every
+listed phrase is really in the JD.
+- If it isn't a job description at all (a recipe, say), you get a clear error and nothing is written.
+- If fewer than **5** requirements are clear, the tool **stops and asks you** (section 7). Guessing would give
+  weak or wrong questions.
 
-*At the same time,* a smaller AI call lists all the **requirements** in the job description, for the coverage map (section 8).
+**Step 3: The Generator writes the questions.**
+The Generator AI writes 10 questions. With **Final**, it also gets the analysis from Step 2, so it builds every
+question on a clear requirement, covers must-haves first, and stays away from the vague phrases. (V1 doesn't get
+it, so it stays a fair "before" picture.) It's told to reply in a strict, machine-readable format (called
+**JSON**, which is like a neatly filled-in form), so the program can read every part of the answer reliably. If
+the AI's reply is messy and can't be read, the tool asks **once more**. If it fails again, you get a clear error
+message instead of garbage.
 
-**Step 3: Code checks (no AI involved).**
+**Step 4: Code checks (no AI involved).**
 Plain computer code checks things that can be measured exactly. See section 6.
 
-**Step 4: The Judge reviews.**
+**Step 5: The Judge reviews.**
 A **second, separate AI** (the "Judge") reviews the questions. It has its own instructions and is told:
 *"You did NOT write these questions. Be strict. If unsure, FAIL."*
 It checks things that need understanding, like "is this question *really* about that skill?"
 
-**Step 5: One automatic repair (if needed).**
-If any check failed, the tool sends the questions back to the Generator **once**, with the exact list of
-problems: "Question 4's link isn't in the JD; questions 5 and 10 are duplicates". Then it checks again.
-If the repair turns out *worse* than the first try, the tool keeps the better one and tells you.
+**Step 6: Automatic fix rounds (if needed).**
+If a question failed a check, the tool replaces **only that question**, telling the Generator exactly what was wrong:
+"Question 4's link isn't in the JD", "Question 10 is too similar to question 5". Then the **whole set is checked
+again** (code + Judge). The fixed set is kept only if it is better; otherwise the earlier one is kept and you're told.
+- If the new question brings a new problem, the tool fixes it in the **next round**. It tries up to **3 rounds**.
+- Not enough of one type (for example only 2 behavioural questions)? One or two questions are rewritten as that type.
+- Not exactly 10 questions? The whole set goes back with the exact list of problems. If that turns out *worse*,
+  the tool keeps the better one.
 
-**Step 6: Show the result honestly.**
-You see the questions, the scorecard, the coverage map and any warnings.
-**Failures are never hidden.** If something is still wrong, it's marked in red.
+This all happens **before** you see the result, so you don't have to fix the AI's mistakes yourself.
+
+**Step 7: Show the result honestly.**
+You see the questions, the scorecard, the coverage map and any warnings. When every check passes, you simply get
+10 questions and the final list, with no review boxes.
+**Failures are never hidden.** If a question still has a problem after 3 rounds, it stays in the review area with a
+plain-English explanation, and it is **kept out of the final interview questions** until you approve or regenerate it.
 
 ---
 
@@ -178,7 +204,24 @@ A careless tool would **guess** what these mean. This tool **doesn't guess**. In
 If nothing is vague, you'll see a green note: **"JD is clear."**
 
 The code also makes sure no question is **based on** a phrase that was flagged as unclear, because that would
-be a guess.
+be a guess. Every vague phrase the JD analysis finds (Step 2) is added to this list.
+
+### When the whole JD is too vague: the tool asks first
+
+If fewer than 5 of the JD's requirements are clear, the tool doesn't write any questions. You see a card:
+**"A few details are needed before writing questions"**. It tells you:
+- why (for example "This JD names 2 specific requirements… At least 5 are needed"),
+- what is **already clear** in the JD,
+- a short list of **questions for the hiring manager**, each with a box for your answer, plus
+  **"Anything else the role needs?"**
+
+Then you choose:
+- **Add answers and generate**: your answers are added to the end of the JD, under
+  "Clarifications from the hiring manager:", and the tool runs again. You can see them in the JD box.
+- **Generate anyway**: the tool writes questions without the answers. They avoid the vague parts, and a warning
+  says the JD was thin. Use this only if you can't get the answers.
+
+You can change the "5" in `.env` (`MIN_CLEAR_REQUIREMENTS`).
 
 ---
 
@@ -187,7 +230,8 @@ be a guess.
 **Question it answers:** "Which parts of the job description did the 10 questions actually cover, and which did they miss?"
 
 How it works, in simple steps:
-1. A small AI call lists the JD's **requirements** (skills, duties, qualifications), e.g. "SQL queries", "Power BI dashboards".
+1. The JD analysis (Step 2 in section 5) lists the JD's **requirements** (skills, duties, qualifications), e.g.
+   "SQL queries", "Power BI dashboards". The clear ones are used here.
 2. **Code double-checks** that every listed phrase really appears in the JD. Anything made up is thrown out and shown separately.
 3. **Code decides how important each one is, from the JD's own words, not the AI's opinion:**
    - "must", "required", "mandatory", "essential", "minimum" → **Must-have**
@@ -224,37 +268,30 @@ Sometimes 9 questions are great and 1 is weak. Instead of starting over:
 - **Lock** (pin button) keeps a question safe. **"Regenerate all (keep 2 locked)"** replaces only the unlocked ones.
 - All of this is saved in **History**, so reopening the run shows your edited version.
 
----
+### Reviewing flagged questions and the final list
 
-## 10. The Consistency test
-
-**The honest problem:** AI gives a **slightly different answer every time**, even for the same input. One good
-result could be luck. So: **how reliable is the tool really?**
-
-The Consistency test answers that. It runs the **same JD 3, 5 or 10 times** and reports:
-- **Headline:** e.g. "Passed 2 out of 3 runs (67%)".
-- **Heatmap:** a grid where each row is a run and each column is a check (green ✓ / red ✗). Hover a red square to see why it failed.
-- **Pass rate per check:** bars like "Specific notes: 2/3".
-- **Repair rate:** how often the automatic fix was needed.
-- **Average coverage**, with the lowest and highest.
-- **Question stability:** on average, how many of the 10 questions come back (almost the same) in another run.
-- **Average time** per run.
-- **Weakest check** (amber box): "Most failures come from: Specific good-answer notes".
-- **Export** as CSV (spreadsheet) or Markdown (for your write-up).
-
-It makes many AI calls (about 3–5 per run), so the screen tells you this before you start.
+- A flagged question is **not automatically wrong**. Its amber box explains what was found, for example
+  *"Based on a vague requirement: it is linked to a JD phrase this kit also lists under Unclear requirements"*,
+  and says whether the code check or the AI Judge found it.
+- **Approve for interview** means "I read this and it's fine". The question then appears in the final list.
+  **Withdraw approval** takes it out again. A question about a personal topic can't be approved: regenerate it.
+- **Final interview questions** (at the bottom) shows only questions that passed every check or that you approved,
+  numbered 1, 2, 3… with no warnings. Use its **Copy**, **Word** or **Print** button to give the interviewer a
+  clean copy (Print prints only this list).
 
 ---
 
-## 11. Prompts, versions and Compare mode
+## 10. Prompts, versions and Compare mode
 
 A **prompt** is the set of written instructions given to the AI. Changing the prompt changes the quality of the answers.
 
 - **V1 (original):** your first, very simple instruction:
   *"Read the job description and write 10 interview questions for this role. For each question, add a short note
   on what a good answer looks like."* It's kept **exactly** as written, as the "before" picture.
-- **Final (v4):** the detailed production prompt with rules about linking, the mix, no duplicates, specific notes,
-  fairness, staying in scope, flagging vague parts, and ignoring any instructions hidden inside the JD.
+- **Final (v5):** the detailed production prompt with rules about linking, the mix, no duplicates, specific notes,
+  fairness, staying in scope, flagging vague parts, and ignoring any instructions hidden inside the JD. It also
+  receives the **JD analysis**, so it builds each question on a clear requirement and covers must-haves first.
+  (v4, the previous Final, is kept in the folder as history.)
 
 **Compare mode** runs both on the same JD **side by side**, so your audience can *see* the improvement.
 
@@ -263,18 +300,21 @@ All prompts are saved as separate files in the `prompts/` folder. Every change i
 
 ---
 
-## 12. The Batch evaluation page (evaluate.html)
+## 11. The Batch evaluation page (evaluate.html)
 
 This page tests the tool on **all the sample JDs at once**, on both V1 and Final, and builds a **results table**:
 one row per JD and version, with a pass/fail cell for each of the 6 checks, a score, coverage, and totals at the bottom.
 You can export it as CSV. This is the table you submit.
 
-**Consistency mode** on this page runs each JD several times and shows **pass rates** (like "4/5") instead of
-single pass/fail results. It warns you how many AI calls it will make before it starts.
+**Ask for clarification when a JD is too vague** (ticked by default): a vague JD gets a "NEEDS CLARIFICATION" row
+instead of questions, just like the main page. Untick it to make the tool write questions anyway.
+
+To run each JD more than once, set **Runs per JD and version** (1, 2 or 3). Each run gets its own row, so you can
+see how often the same JD passes. AI answers change every time, so this is how you check that a good result wasn't luck.
 
 ---
 
-## 13. Safety and security, in plain words
+## 12. Safety and security, in plain words
 
 | Worry | What the tool does |
 |---|---|
@@ -290,7 +330,7 @@ single pass/fail results. It warns you how many AI calls it will make before it 
 
 ---
 
-## 14. Demo script (about 5–7 minutes)
+## 13. Demo script (about 5 minutes)
 
 > Tip: start the app (`python app.py`) 5 minutes early, and do one practice run so the first live run isn't a surprise.
 
@@ -315,29 +355,30 @@ This assistant writes 10 questions from any job description, and it **checks its
 - Show the **Regenerated** badge and the score message. Press **Undo**: *"And I can take it back."*
 - Point at **Lock**: *"Locked questions survive 'Regenerate all'."*
 
-**5. Consistency test (1.5 minutes)**
-- Choose **3 runs**, press **Consistency test**.
-- *"AI answers change every time, so one good result might be luck. This measures reliability."*
-- When it finishes, show the **headline**, hover a **red heatmap square**, and read the **weakest check** box.
-- *"I can export this straight into my write-up."*
+**Optional: a vague JD (30 seconds)**
+- Paste the text of `tests/edge_cases/very_vague.txt` ("Good technical skills", "Other duties as assigned"…) and
+  press **Generate**. *"This JD doesn't say enough, so instead of guessing, it asks me."* (The **Vague JD** sample
+  chip names quite a few specific duties, so it may well get questions straight away. Try both before the demo.)
+- Show the questions for the hiring manager, type one answer, press **Add answers and generate**.
 
-**6. Close (30 seconds)**
+**5. Close (30 seconds)**
 - Open **Batch evaluation** briefly: *"This page tests all sample JDs on the old and new prompt, for my results table."*
-- *"Key point: it never hides failures. If something's wrong, you see it in red, with the reason."*
+- *"Key point: it never hides failures. If a question has a problem, it's fixed automatically or explained here for
+  me to review, and the interviewer's list only gets questions that passed or that I approved."*
 
 **Backup plan:** if the internet or AI is slow, open **History** and show a run you did earlier. Everything is saved there.
 
 ---
 
-## 15. Questions people may ask (and simple answers)
+## 14. Questions people may ask (and simple answers)
 
 **"Is the AI always right?"**
 No. That's why it checks itself with code *and* a second AI, and why it shows failures instead of hiding them.
 A person should still read the questions before using them.
 
 **"Why does the score sometimes fail?"**
-Because the checks are strict, and AI output varies. The Consistency test shows how often that happens. It's
-better to see an honest FAIL than a fake PASS.
+Because the checks are strict, and AI output varies. Running the same JD a few times on the Batch evaluation page
+shows how often that happens. It's better to see an honest FAIL than a fake PASS.
 
 **"Why two AIs?"**
 A writer is bad at spotting their own mistakes. The Judge has different instructions and acts like an independent reviewer.
@@ -349,21 +390,27 @@ The instructions forbid them, code scans every question for personal topics, and
 Every question must quote the JD, and code checks that the quote is really there. Skills not in the JD are flagged.
 
 **"What does it cost / how long does it take?"**
-About 10–30 seconds per run in our tests, and roughly 3 to 5 AI calls (more if it repairs itself). The consistency test shows tokens per run.
+3 AI calls when everything passes first time (JD analysis, writer, Judge), and up to 9 if it needs all 3 fix
+rounds. Earlier tests took about 10–30 seconds per run; the analysis step now runs first, so expect a few seconds
+more (not measured yet).
 
 **"What's the difference between V1 and Final?"**
 V1 is one plain sentence. Final has clear rules. In our test runs, V1 passed **0 of 4** sample JDs on the first try,
 and Final passed **2 of 4** (small sample; see TESTING.md).
 
 **"What doesn't work well yet?"**
-Be honest. Very vague JDs usually fail, because the tool refuses to guess. "Regenerate all" replacing 8 questions
+Be honest. Very vague JDs can't get 10 good questions without guessing, so the tool now stops and asks for
+details instead. The "5 clear requirements" limit and the 3 fix rounds are sensible starting values, not yet
+tuned on many real runs. "Regenerate all" replacing 8 questions
 at once once dropped a score from 6/6 to 4/6 (it showed this clearly, and Undo fixed it). And results vary between runs.
 
 ---
 
-## 16. Honest results so far (from real runs)
+## 15. Honest results so far (from real runs)
 
 These come from real runs recorded in **TESTING.md**. They're small samples, so present them as "early results".
+They were measured **before** the JD analysis step and the fix rounds were added (Final was v4 then, with one
+repair). Re-run the Batch evaluation page to get numbers for the current version.
 
 | What we tested | Result |
 |---|---|
@@ -374,26 +421,25 @@ These come from real runs recorded in **TESTING.md**. They're small samples, so 
 | Coverage, Technical JD | 14 of 25 requirements covered (56%); one Must-have missed and flagged. |
 | Regenerate one question | Stayed 6/6; Undo worked. |
 | "Regenerate all" (8 at once) | ❌ Dropped 6/6 → 4/6 (duplicate pair + one out-of-scope question). Shown clearly. |
-| Consistency test, Clear JD, Final, 3 runs | Passed **2 of 3** (67%); only 1 of 3 on the first try; on average 4.3 of 10 questions repeat between runs. |
+| Same JD run 3 times (Clear JD, Final) | Passed **2 of 3** (67%); only 1 of 3 on the first try; on average 4.3 of 10 questions repeat between runs. |
 
 ---
 
-## 17. What's in the project folder (plain English)
+## 16. What's in the project folder (plain English)
 
 | File / folder | What it is |
 |---|---|
 | `app.py` | The **server**: the "back office" that receives your request, talks to the AI and sends results to the page. |
-| `interview_agent.py` | The **main recipe**: write → check → judge → repair once → report. Also handles "regenerate". |
+| `interview_agent.py` | The **main recipe**: read the JD (or ask) → write → check → judge → fix what failed (up to 3 rounds) → check again → report. Also handles "regenerate". |
 | `ai_client.py` | The **only part that talks to OpenAI**, with the time limit, the retry and friendly error messages. |
 | `checklist.py` | The **6 checks** done by code, and the rules for combining them with the Judge. |
-| `coverage.py` | The **coverage map** logic. |
-| `consistency.py` | The **consistency test** logic and its maths. |
+| `coverage.py` | The **JD analysis** (clear or vague, enough to write questions?) and the **coverage map** logic. |
 | `schemas.py` | The "form" the AI must fill in, and how the reply is checked. |
 | `config.py` | Reads settings (model name, time limits) from the `.env` file. |
 | `prompts/` | The **instructions given to the AI**, one file per version. |
 | `samples/` | Example job descriptions for the sample buttons. **Replace these with real public JDs.** |
 | `static/` | The **web page**: `index.html` (main page), `evaluate.html` (batch page), styles and scripts. |
-| `tests/` | **Automatic tests** (127 Python + 8 JavaScript). They check the logic without spending money on AI. |
+| `tests/` | **Automatic tests** (143 Python + 14 JavaScript). They check the logic without spending money on AI. |
 | `bench.py` | Builds the results table from the command line. |
 | `.env` | **Secret settings, including the API key.** Never share it or upload it. |
 | `README.md` | Setup and technical overview. |
@@ -403,7 +449,7 @@ These come from real runs recorded in **TESTING.md**. They're small samples, so 
 
 ---
 
-## 18. How to run it (step by step)
+## 17. How to run it (step by step)
 
 1. Open a terminal in the project folder.
 2. Install the requirements (one time only): `pip install -r requirements.txt`
@@ -416,7 +462,7 @@ To run the free automatic tests: `python -m pytest`
 
 ---
 
-## 19. If something goes wrong during the demo
+## 18. If something goes wrong during the demo
 
 | What you see | What to do |
 |---|---|
@@ -425,11 +471,12 @@ To run the free automatic tests: `python -m pytest`
 | "Too many requests, wait N seconds" | That's the rate limit. Wait, or show a run from **History**. |
 | "Took longer than 60 seconds" | The AI was slow. Press **Try again**. |
 | A result says **FAIL** | That's fine, and it's a feature. Open the red chip and explain why it failed. |
-| Everything is slow | Use **History** to show earlier runs, and skip the live consistency test. |
+| "A few details are needed before writing questions" | The JD is too vague. Answer what you can and press **Add answers and generate**, or press **Generate anyway**. |
+| Everything is slow | Use **History** to show earlier runs. |
 
 ---
 
-## 20. Mini glossary
+## 19. Mini glossary
 
 | Word | Simple meaning |
 |---|---|
@@ -440,12 +487,15 @@ To run the free automatic tests: `python -m pytest`
 | **Judge** | A second AI that reviews the questions independently. |
 | **Code check** | A rule checked by normal computer code: exact, but simple. |
 | **JSON** | A strict, form-like text format that computers can read reliably. |
-| **Auto-repair** | One automatic attempt to fix failed checks. |
+| **JD analysis** | The first step: an AI call lists the JD's requirements and marks each clear or vague, before any question is written. |
+| **Clarification** | When the JD is too vague, the tool asks you questions instead of guessing. Your answers are added to the JD. |
+| **Auto-repair / auto-fix** | The tool's own attempt to fix failed checks: flagged questions are replaced (a whole-set repair if the count is wrong), then the whole set is re-checked. Up to 3 rounds. |
+| **Needs review** | A check flagged this question. The card explains why; it isn't necessarily wrong. |
+| **Approve** | You reviewed a flagged question and chose to use it. It then appears in the final interview questions. |
 | **Regression** | Something that worked before an edit and broke after it. |
 | **Coverage** | How many of the JD's requirements got at least one question. |
 | **Must-have / Nice-to-have** | How important a requirement is, based on the JD's own words. |
 | **Consistency / reliability** | How often the tool gives a good result when run many times. |
-| **Question stability** | How many questions come back again in another run. |
 | **Prompt injection** | Hidden instructions inside the input that try to trick the AI. |
 | **Rate limit** | A cap on how many requests one user can make per minute. |
 | **API key** | A secret password that lets the app use OpenAI. It's paid for, so keep it private. |

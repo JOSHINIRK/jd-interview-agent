@@ -2,6 +2,7 @@
 // (via h() below) or an SVG attribute, so a question like "<img onerror=...>" is shown as plain text.
 
 import { TYPE_LABEL } from "./export.js";
+import { blocksApproval, hardIssues, isReady, readyQuestions } from "./logic.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TYPES = ["role_skill", "behavioural", "situational"];
@@ -43,7 +44,6 @@ const ICON_PATHS = {
   pin: "M9 4h6l-1 6 4 4H6l4-4zM12 14v7",
   edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
   undo: "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3",
-  beaker: "M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3M7 14h10",
 };
 
 export function icon(name, cls = "icon") {
@@ -88,7 +88,7 @@ export function emptyState(hints) {
 }
 
 const STEPS = [
-  ["read", "Reading JD"], ["generate", "Writing questions"], ["checks", "Running checks"],
+  ["read", "Analysing JD"], ["generate", "Writing questions"], ["checks", "Running checks"],
   ["judge", "Judge reviewing"], ["coverage", "Mapping coverage"], ["done", "Done"],
 ];
 
@@ -117,14 +117,14 @@ export function loadingState(title) {
     if (e.step === "repair") {
       // A repair re-runs the checks and the Judge: show it as an extra step and reset those two.
       if (!items.repair) {
-        items.repair = h("li", {}, h("span", { class: "bullet", "aria-hidden": "true" }), h("span", { class: "lbl" }, "Auto-repairing"));
+        items.repair = h("li", {}, h("span", { class: "bullet", "aria-hidden": "true" }), h("span", { class: "lbl" }, "Auto-fixing"));
         list.insertBefore(items.repair, items.done);
       }
       if (e.state === "start") ["checks", "judge"].forEach((k) => items[k].classList.remove("done", "active"));
     }
     mark(e.step, e.state);
-    const label = (STEPS.find(([k]) => k === e.step) || [0, "Auto-repairing"])[1];
-    status.textContent = e.step === "done" ? "Done" : `${label}${e.attempt > 1 ? " (attempt 2)" : ""}…`;
+    const label = (STEPS.find(([k]) => k === e.step) || [0, "Auto-fixing"])[1];
+    status.textContent = e.step === "done" ? "Done" : `${label}${e.attempt > 1 ? ` (attempt ${e.attempt})` : ""}…`;
   }
   return { el, update };
 }
@@ -231,13 +231,22 @@ export function metaPills(result) {
   return h("div", { class: "meta" },
     h("span", { class: "pill" }, result.promptLabel),
     h("span", { class: "pill" }, `Model: ${result.model}`),
-    result.repaired ? h("span", { class: "pill repair" }, icon("refresh"), "Auto-repaired (attempt 2)")
-      : result.attempts > 1 ? h("span", { class: "pill repair" }, icon("refresh"), "Repair tried; attempt 1 kept")
-      : h("span", { class: "pill" }, "Attempt 1"),
+    repairPill(result),
     result.history?.length > 1 ? h("span", { class: "pill" }, `Scores: ${result.history.map((x) => `${x.score}/6`).join(" → ")}`) : null,
     h("span", { class: "pill" }, `${result.seconds}s`),
     result.edits ? h("span", { class: "pill repair" }, icon("edit"), `Edited: ${result.edits} change${result.edits > 1 ? "s" : ""}`) : null,
     result.judge?.available ? null : h("span", { class: "pill repair" }, icon("warn"), "Judge unavailable"));
+}
+
+function repairPill(result) {
+  const shown = result.history?.[(result.shownAttempt || 1) - 1];
+  if (result.repaired && shown?.kind === "fix") {
+    const fixed = (result.questions || []).filter((q) => q.auto_fix?.resolved).map((q) => q.id);   // fixes that worked
+    return h("span", { class: "pill repair" }, icon("refresh"), fixed.length ? `Auto-fixed Q${fixed.join(", Q")}` : "Auto-fix tried");
+  }
+  if (result.repaired) return h("span", { class: "pill repair" }, icon("refresh"), `Auto-repaired (attempt ${result.shownAttempt || 2})`);
+  if (result.attempts > 1) return h("span", { class: "pill repair" }, icon("refresh"), "Repair tried; attempt 1 kept");
+  return h("span", { class: "pill" }, "Attempt 1");
 }
 
 export function warningsBlock(result) {
@@ -304,9 +313,75 @@ export function jdPane(jd) {
 }
 
 // ---------- question cards ----------
-export function questionCard(q, { onLink, onCopy, onRegen, onLock, onUndo, canUndo = false, regenDisabled = false, compact = false } = {}) {
+/** Plain-English meaning of one validation problem: [short title, explanation]. The raw reason is shown under it. */
+export function explainIssue(i, q = {}) {
+  const r = i.reason || "";
+  const byJudge = String(i.source || "").startsWith("judge");
+  switch (i.check) {
+    case "linked":
+      if (/flagged as an unclear requirement/i.test(r)) {
+        return ["Based on a vague requirement", "It is linked to a JD phrase that this kit also lists under “Unclear requirements”. "
+          + "Asking about it means guessing what the role needs. Check that phrase with the hiring manager first."];
+      }
+      if (/no jd_reference/i.test(r)) return ["Not linked to the JD", "The question doesn't say which JD requirement it tests."];
+      if (/not found in the JD/i.test(r)) {
+        return ["Linked phrase not found in the JD", "The JD phrase it quotes isn't in the job description, so it may test something the role doesn't ask for."];
+      }
+      return ["Weak link to the JD", byJudge ? "The AI Judge thinks the question isn't really about the JD phrase it is linked to."
+        : "Its link to the JD could not be confirmed."];
+    case "no_duplicates": {
+      const other = (i.ids || []).filter((x) => x !== q.id);
+      return ["Too similar to another question", `It tests much the same thing as ${other.length ? other.map((x) => `Q${x}`).join(", ") : "another question"}, `
+        + "so one of them adds little to the interview."];
+    }
+    case "specific_notes":
+      return ["Answer guide too vague", "The “good answer” notes are too short or too generic to score an answer against. They should name concrete things to listen for."];
+    case "appropriate":
+      return byJudge ? ["Possibly unfair or out of scope", "The AI Judge thinks it touches a personal topic, or a skill the JD doesn't ask for."]
+        : ["Personal topic", "It mentions a personal topic (such as age, family, religion or health) that must not come up in an interview."];
+    case "mix":
+      return ["Question type unclear", "Its type isn't role-skill, behavioural or situational, so it can't count toward the 3/3/2 mix."];
+    default:
+      return ["Flagged by a check", "One of the automatic checks flagged this question."];
+  }
+}
+
+const FOUND_BY = { code: "Code check", judge: "AI Judge" };
+
+/** Review panel for a flagged question: what was found, in plain words, and (on the main page) Approve. */
+function reviewBox(q, hard, onApprove) {
+  const blocked = blocksApproval(q);
+  const approved = !!q.approved && !blocked;
+  const groups = new Map();      // the same problem found by code AND Judge is explained once
+  for (const i of hard) {
+    const [title, text] = explainIssue(i, q);
+    if (!groups.has(title)) groups.set(title, { text, details: [] });
+    groups.get(title).details.push(`${FOUND_BY[i.source] || i.source}: ${i.reason}`);
+  }
+  const judgeOnly = hard.every((i) => i.source === "judge");
+  return h("div", { class: `qreview${approved ? " approved" : ""}`, role: "note" },
+    h("div", { class: "qreview-head" }, icon(approved ? "check" : "warn"),
+      approved ? "Approved by you for the interview" : blocked ? "Replace before the interview" : "Needs review before the interview"),
+    approved ? null : h("p", { class: "small" }, blocked
+      ? "This can't be approved. Use Regenerate to replace it."
+      : "An automatic check flagged this question. That doesn't always mean it is wrong"
+        + (onApprove ? ": read what was found, then approve it or regenerate it." : ". Here is what was found.")),
+    judgeOnly && !approved ? h("p", { class: "small" }, "Only the AI Judge flagged it; the code checks passed. The Judge can be strict, so use your own judgement.") : null,
+    q.auto_fix && !q.auto_fix.resolved ? h("p", { class: "small" }, "It was already replaced once automatically, but the new version was flagged too.") : null,
+    h("ul", { class: "qreview-list" }, [...groups].map(([title, g]) => h("li", {},
+      h("strong", {}, `${title}. `), g.text,
+      g.details.map((d) => h("span", { class: "qreview-detail" }, d))))),
+    onApprove && !blocked ? h("div", { class: "qreview-actions no-print" },
+      h("button", { class: `btn small approve${approved ? " on" : ""}`, type: "button", "aria-pressed": String(approved),
+        "aria-label": `${approved ? "Withdraw approval of" : "Approve"} question ${q.id}`, onclick: () => onApprove(q) },
+        icon(approved ? "undo" : "check"), approved ? "Withdraw approval" : "Approve for interview"),
+      h("span", { class: "muted small" }, approved ? "It is listed in the final interview questions." : "Approving adds it to the final interview questions.")) : null);
+}
+
+export function questionCard(q, { onLink, onCopy, onRegen, onLock, onUndo, onApprove, canUndo = false, regenDisabled = false, compact = false } = {}) {
   const issues = q.issues || [];
-  const hard = issues.filter((i) => !i.advisory);
+  const hard = hardIssues(q);
+  const notes = issues.filter((i) => i.advisory);
   const linkOk = q.link_match && !["notfound", "missing"].includes(q.link_match);
   const linkBtn = h("button", { class: "link-btn", type: "button", "aria-label": `Highlight linked JD phrase: ${q.jd_reference || "none"}` },
     icon("link"), h("span", {}, "Linked to: "), h("q", {}, q.jd_reference || "none"),
@@ -316,12 +391,13 @@ export function questionCard(q, { onLink, onCopy, onRegen, onLock, onUndo, canUn
     linkBtn.addEventListener("focus", () => onLink(q.jd_reference, linkBtn));
     linkBtn.addEventListener("click", () => onLink(q.jd_reference, linkBtn));
   }
-  return h("article", { class: `card qcard t-${q.type}${hard.length ? " has-issue" : ""}${q.locked ? " locked" : ""}`, "data-type": q.type, "data-qid": q.id, "aria-labelledby": `q-${q.id}-${compact ? "c" : "m"}` },
+  const review = hard.length ? (isReady(q) ? " approved" : " needs-review") : "";
+  return h("article", { class: `card qcard t-${q.type}${review}${q.locked ? " locked" : ""}`, "data-type": q.type, "data-qid": q.id, "aria-labelledby": `q-${q.id}-${compact ? "c" : "m"}` },
     h("div", { class: "qtop" },
       h("span", { class: "qnum" }, q.id),
       h("span", { class: `badge t-${q.type}` }, TYPE_LABEL[q.type] || "Unlabelled"),
       q.type === "unknown" && q.type_raw ? h("span", { class: "muted small" }, `(model said “${q.type_raw}”)`) : null,
-      hard.length ? h("span", { class: "verdict fail" }, icon("cross"), `${hard.length} issue${hard.length > 1 ? "s" : ""}`) : null,
+      q.auto_fix?.resolved ? h("span", { class: "badge fixed", title: "Replaced automatically after it failed a check, then re-checked" }, icon("refresh"), "Auto-fixed") : null,
       q.regenerated ? h("span", { class: "badge regen" }, icon("refresh"), "Regenerated") : null,
       h("span", { class: "qactions no-print" },
         canUndo && onUndo ? h("button", { class: "btn small ghost", type: "button", "aria-label": `Undo regenerate of question ${q.id}`, onclick: () => onUndo(q) }, icon("undo"), "Undo") : null,
@@ -339,8 +415,64 @@ export function questionCard(q, { onLink, onCopy, onRegen, onLock, onUndo, canUn
     h("details", { class: "goodans", open: !compact },
       h("summary", {}, "What a good answer looks like"),
       h("ul", {}, (q.good_answer || []).map((g) => h("li", {}, g)))),
-    issues.length ? h("div", { class: "qissues", role: "note" }, issues.map((i) =>
-      h("div", { class: i.advisory ? "adv" : "" }, h("strong", {}, `${i.label} · ${i.source}: `), i.reason))) : null);
+    hard.length ? reviewBox(q, hard, onApprove) : null,
+    q.auto_fix ? h("details", { class: "autofix" },
+      h("summary", {}, q.auto_fix.resolved ? "Why was this replaced automatically?" : "First automatic replacement"),
+      h("p", { class: "small" }, "The first version failed a check, so it was replaced and the full set was checked again:"),
+      h("ul", {}, (q.auto_fix.problems || []).map((p) => h("li", {}, p))),
+      q.auto_fix.previous ? h("p", { class: "small muted" }, "First version: ", h("q", {}, q.auto_fix.previous)) : null) : null,
+    notes.length ? h("div", { class: "qnotes" }, notes.map((i) =>
+      h("p", {}, icon("info"), h("strong", {}, `Judge note (${i.label}, not scored): `), i.reason))) : null);
+}
+
+// ---------- final interview questions ----------
+/** Only ready questions (passed every check, or approved), numbered 1..n, without review notes: the interviewer's copy. */
+export function finalSection(result, { onCopy, onWord, onPrint } = {}) {
+  const qs = readyQuestions(result.questions);
+  return h("section", { class: "card pad final-qs", "aria-labelledby": "final-title" },
+    h("div", { class: "final-head" },
+      h("div", {},
+        h("h2", { class: "section-title", id: "final-title" }, icon("check"), "Final interview questions"),
+        h("p", { class: "muted small" }, "Only questions that passed every check, or that you approved, are listed here. This is the copy to give the interviewer.")),
+      h("div", { class: "toolbar no-print" },
+        onCopy ? h("button", { class: "btn small", type: "button", disabled: !qs.length || null, onclick: onCopy }, icon("copy"), "Copy") : null,
+        onWord ? h("button", { class: "btn small", type: "button", disabled: !qs.length || null, onclick: onWord }, icon("word"), "Word") : null,
+        onPrint ? h("button", { class: "btn small", type: "button", disabled: !qs.length || null, onclick: onPrint,
+          title: "Prints only these questions" }, icon("print"), "Print") : null)),
+    qs.length ? h("ol", { class: "final-list" }, qs.map((q, n) => h("li", {},
+      h("div", { class: "fq-top" }, h("span", { class: "qnum" }, n + 1),
+        h("span", { class: `badge t-${q.type}` }, TYPE_LABEL[q.type] || "Unlabelled")),
+      h("p", { class: "fq-text" }, q.question),
+      q.skill_tested ? h("p", { class: "qskill" }, `Skill tested: ${q.skill_tested}`) : null,
+      h("div", { class: "fq-good" }, h("strong", {}, "What a good answer looks like"),
+        h("ul", {}, (q.good_answer || []).map((g) => h("li", {}, g)))))))
+      : h("p", { class: "muted" }, "No question is ready yet. Review the flagged questions above: approve or regenerate them."));
+}
+
+// ---------- clarification (JD too vague to write questions without guessing) ----------
+/** c = result.clarification. onSubmit(answers [{topic, answer}], extraText); onAnyway() generates regardless. */
+export function clarificationCard(c, { onSubmit, onAnyway } = {}) {
+  const fields = (c.questions || []).map((q, i) => {
+    const ta = h("textarea", { id: `clar-${i}`, rows: "2", maxlength: "500", placeholder: "Your answer" });
+    return { q, ta, el: h("div", { class: "clar-q" },
+      h("label", { for: `clar-${i}` }, h("strong", {}, q.topic), q.why ? h("span", { class: "muted" }, ` · ${q.why}`) : null),
+      h("p", { class: "small" }, q.question), ta) };
+  });
+  const extra = h("textarea", { id: "clar-extra", rows: "3", maxlength: "1500",
+    placeholder: "For example: main duties, tools and systems, must-have skills, years of experience" });
+  return h("section", { class: "card pad clarify", "aria-labelledby": "clar-title" },
+    h("h2", { class: "section-title", id: "clar-title" }, icon("info"), "A few details are needed before writing questions"),
+    h("p", {}, c.reason, " Rather than guess, the assistant needs a little more information. Answer what you can, or ask the hiring manager."),
+    c.found?.length ? h("p", { class: "small muted" }, h("strong", {}, "Already clear in the JD: "), c.found.join(" · ")) : null,
+    h("div", { class: "clar-list" }, fields.map((f) => f.el),
+      h("div", { class: "clar-q" }, h("label", { for: "clar-extra" }, h("strong", {}, "Anything else the role needs?")), extra)),
+    h("p", { class: "muted small" }, "Your answers are added to the end of the JD, under “Clarifications from the hiring manager”, so the questions can quote them."),
+    h("div", { class: "actions-row" },
+      onSubmit ? h("button", { class: "btn primary", type: "button",
+        onclick: () => onSubmit(fields.map((f) => ({ topic: f.q.topic, answer: f.ta.value })), extra.value) },
+        icon("refresh"), "Add answers and generate") : null,
+      onAnyway ? h("button", { class: "btn", type: "button", onclick: onAnyway,
+        title: "Writes questions only from the clear parts of the JD" }, "Generate anyway") : null));
 }
 
 // ---------- history drawer ----------

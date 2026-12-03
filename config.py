@@ -37,6 +37,8 @@ class Settings:
     min_jd_chars: int
     max_jd_chars: int
     port: int
+    max_fix_rounds: int = 3            # automatic fix rounds after attempt 1 (each one is re-checked)
+    min_clear_requirements: int = 5    # fewer clear requirements than this: ask for clarification, don't guess
 
     @property
     def key_set(self) -> bool:
@@ -55,6 +57,8 @@ def load_settings() -> Settings:
         min_jd_chars=_int("MIN_JD_CHARS", 150),
         max_jd_chars=_int("MAX_JD_CHARS", 15000),
         port=_int("PORT", 5000),
+        max_fix_rounds=max(0, _int("MAX_FIX_ROUNDS", 3)),
+        min_clear_requirements=max(1, _int("MIN_CLEAR_REQUIREMENTS", 5)),
     )
 
 
@@ -91,6 +95,11 @@ def generator_prompt(version: str) -> str:
     if cfg.get("append_contract"):
         text += "\n\n" + read_prompt(reg["contract"])
     return text
+
+
+def uses_analysis(version: str) -> bool:
+    """Versions whose prompt expects the <jd_analysis> block (V1 stays the plain original, as a fair baseline)."""
+    return bool(prompt_versions().get(version, {}).get("analysis"))
 
 
 def judge_prompt() -> str:

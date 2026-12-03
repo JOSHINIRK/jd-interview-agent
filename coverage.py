@@ -1,5 +1,7 @@
-"""Coverage map: which JD requirements got at least one question. INFORMATIONAL: never changes PASS/FAIL.
+"""JD analysis + coverage map. Coverage (which JD requirements got a question) is INFORMATIONAL: never changes PASS/FAIL.
 
+The analysis runs BEFORE the questions are written. The AI proposes requirement phrases and says which are clear
+enough to ask about; code decides whether the JD is clear enough for 10 questions (assess_jd), else the user is asked.
 The AI only proposes requirement phrases. Code decides everything else:
   - each phrase must really be in the JD (same exact/fuzzy match as jd_reference), else it is rejected and shown;
   - priority comes from the JD's own words (the phrase's line, then its section heading), not from the model;
@@ -20,14 +22,42 @@ MAP_OVERLAP = 0.75   # share of the shorter phrase's key words that must match f
 
 
 # ---------- schema for the extractor reply ----------
+def _flag(v, default=True) -> bool:
+    """Lenient boolean: models sometimes answer "false" or "no" as strings."""
+    if v is None:
+        return default
+    if isinstance(v, str):
+        return v.strip().lower() not in ("false", "no", "0", "vague", "unclear", "")
+    return bool(v)
+
+
 class _Req(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str | int | None = None
     text: str
     category: str = ""
     priority: str = ""
+    clear: bool = True                      # False = too vague to ask about without guessing
+    why_unclear: str = ""
+    question_to_hiring_manager: str = ""
 
-    @field_validator("text", "category", "priority", mode="before")
+    @field_validator("text", "category", "priority", "why_unclear", "question_to_hiring_manager", mode="before")
+    @classmethod
+    def _s(cls, v):
+        return "" if v is None else str(v).strip()
+
+    @field_validator("clear", mode="before")
+    @classmethod
+    def _b(cls, v):
+        return _flag(v)
+
+
+class _Missing(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    topic: str = ""
+    question: str = ""
+
+    @field_validator("topic", "question", mode="before")
     @classmethod
     def _s(cls, v):
         return "" if v is None else str(v).strip()
@@ -36,14 +66,34 @@ class _Req(BaseModel):
 class _Reqs(BaseModel):
     model_config = ConfigDict(extra="ignore")
     requirements: list[_Req]
+    is_job_description: bool = True
+    missing_information: list[_Missing] = []
+
+    @field_validator("is_job_description", mode="before")
+    @classmethod
+    def _b(cls, v):
+        return _flag(v)
+
+    @field_validator("missing_information", mode="before")
+    @classmethod
+    def _list(cls, v):
+        return v if isinstance(v, list) else []
 
 
-def validate_requirements(data) -> list[dict]:
+def validate_analysis(data) -> dict:
+    """The analysis reply: {"requirements": [...], "is_job_description": bool, "missing": [{topic, question}]}."""
+    if isinstance(data, dict) and "requirements" not in data and _flag(data.get("is_job_description"), True) is False:
+        data = {**data, "requirements": []}
     try:
         out = _Reqs.model_validate(data)
     except ValidationError as e:
         raise SchemaError("requirements: " + "; ".join(str(x.get("msg")) for x in e.errors()[:3])) from e
-    return [r.model_dump() for r in out.requirements]
+    return {"requirements": [r.model_dump() for r in out.requirements], "is_job_description": out.is_job_description,
+            "missing": [m.model_dump() for m in out.missing_information if m.question][:5]}
+
+
+def validate_requirements(data) -> list[dict]:
+    return validate_analysis(data)["requirements"]
 
 
 # ---------- priority from the JD's own words ----------
@@ -106,8 +156,29 @@ def verify_requirements(raw: list[dict], jd: str) -> tuple[list[dict], list[dict
             "category": cat if cat in CATEGORIES else "skill",
             "priority": priority_for(text, jd),          # code decides (keyword rule), not the model
             "priority_model": r.get("priority", ""),
+            **{k: r[k] for k in ("why_unclear", "question_to_hiring_manager") if r.get(k)},
         })
     return kept, rejected
+
+
+def assess_jd(clear: list[dict], vague: list[dict], missing: list[dict], min_clear: int) -> dict:
+    """Is the JD clear enough to write 10 distinct questions without guessing? Code decides, from the verified
+    requirements: at least `min_clear` clear ones. If not, the questions to ask the hiring manager."""
+    n = len(clear)
+    questions = [{"topic": v["phrase"], "why": v.get("why_unclear", ""), "question": v["question_to_hiring_manager"]}
+                 for v in vague]
+    questions += [{"topic": m["topic"] or "Missing information", "why": "", "question": m["question"]} for m in missing]
+    if n < min_clear and not questions:
+        questions = [{"topic": "Main duties and skills", "why": "The JD names very few specific requirements.",
+                      "question": "What are the main day-to-day duties, and which specific skills, tools or "
+                                  "qualifications does this role need?"}]
+    return {
+        "sufficient": n >= min_clear, "clear_count": n, "min_clear": min_clear,
+        "found": [r["text"] for r in clear], "questions": questions[:8],
+        "reason": "" if n >= min_clear else (
+            f"This JD names {n} specific requirement{'' if n == 1 else 's'} that can be asked about without guessing. "
+            f"At least {min_clear} are needed to write 10 distinct, relevant questions."),
+    }
 
 
 def _matches(ref: str, req: str) -> bool:

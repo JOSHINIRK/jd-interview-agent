@@ -80,8 +80,18 @@ def test_stream(client, jd):
     r = client.post("/api/generate/stream", json={"jd": jd, "promptVersion": "final"})
     lines = [json.loads(x) for x in r.get_data(as_text=True).splitlines() if x.strip()]
     steps = [l["step"] for l in lines if l["type"] == "progress"]
-    assert steps[:2] == ["read", "generate"] and "judge" in steps
+    assert steps[:3] == ["read", "read", "generate"] and "judge" in steps       # analysis (start, done) comes first
     assert lines[-1]["type"] == "result" and lines[-1]["result"]["checklist"]["pass"]
+
+
+def test_vague_jd_returns_clarification_and_allow_vague_skips_it(client, jd, monkeypatch, settings, good_raw):
+    few = {"requirements": [{"text": "window functions"}, {"text": "Run data quality checks"}]}
+    fake = FakeClient([good_raw, load_fixture("judge_pass.json")], extract_reply=few)
+    monkeypatch.setattr(app_module, "_pipeline", Pipeline(settings, fake))
+    body = client.post("/api/generate", json={"jd": jd}).get_json()
+    assert body["needsClarification"] and body["clarification"]["clear_count"] == 2 and fake.calls == []
+    body = client.post("/api/generate", json={"jd": jd, "allowVague": True}).get_json()
+    assert body["checklist"]["pass"] and "needsClarification" not in body
 
 
 def test_stream_error_is_clean(client, jd, monkeypatch, settings):
@@ -115,3 +125,21 @@ def test_word_export(client, jd):
     r = client.post("/api/word", json={"result": body})
     assert r.status_code == 200 and r.data[:2] == b"PK"
     assert client.post("/api/word", json={}).status_code == 400
+
+
+def test_word_interviewer_copy_has_only_ready_questions(client):
+    from docx import Document
+    flag = {"check": "linked", "source": "judge", "label": "Linked", "reason": "weak link", "advisory": False}
+    qs = [{"id": 1, "type": "role_skill", "question": "Ready question?", "good_answer": ["g"], "issues": []},
+          {"id": 2, "type": "behavioural", "question": "Flagged question?", "good_answer": ["g"], "issues": [flag]},
+          {"id": 3, "type": "situational", "question": "Approved question?", "good_answer": ["g"], "issues": [flag], "approved": True},
+          {"id": 4, "type": "role_skill", "question": "Are you married?", "good_answer": ["g"], "approved": True,
+           "issues": [{"check": "appropriate", "source": "code", "label": "Fair", "reason": "Personal topic", "advisory": False}]},
+          {"id": 5, "type": "role_skill", "question": "Noted question?", "good_answer": ["g"],
+           "issues": [{"check": "mix", "source": "judge (advisory)", "label": "Mix", "reason": "type?", "advisory": True}]}]
+    r = client.post("/api/word", json={"result": {"role_title": "Analyst", "questions": qs}, "mode": "interviewer"})
+    assert r.status_code == 200 and "interviewer" in r.headers["Content-Disposition"]
+    text = "\n".join(p.text for p in Document(io.BytesIO(r.data)).paragraphs)
+    assert "1. Ready question?" in text and "2. Approved question?" in text and "3. Noted question?" in text
+    for hidden in ("Flagged question", "married", "weak link", "type?", "Checklist"):
+        assert hidden not in text                                   # no flagged questions, no review notes

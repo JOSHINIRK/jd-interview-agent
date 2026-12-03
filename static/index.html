@@ -70,7 +70,7 @@
 
       <div class="options">
         <label class="toggle"><input type="checkbox" id="compare-mode"> Compare mode: run V1 and Final side by side</label>
-        <label class="toggle"><input type="checkbox" id="auto-repair" checked> Auto-repair once if a check fails</label>
+        <label class="toggle"><input type="checkbox" id="auto-repair" checked> Auto-fix questions that fail a check</label>
       </div>
 
       <div class="actions-row">
@@ -85,20 +85,6 @@
           Upload PDF / Word / .txt
         </button>
         <input type="file" id="file-input" hidden accept=".pdf,.docx,.txt,.md" aria-label="Upload a job description file">
-      </div>
-
-      <div class="cons-row">
-        <button class="btn" id="cons-btn" type="button">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3M7 14h10"/></svg>
-          Consistency test
-        </button>
-        <label for="cons-runs" class="small"><strong>Runs</strong></label>
-        <select id="cons-runs" aria-describedby="cons-note">
-          <option value="3">3</option>
-          <option value="5" selected>5</option>
-          <option value="10">10</option>
-        </select>
-        <p id="cons-note" class="muted small"></p>
       </div>
     </section>
 

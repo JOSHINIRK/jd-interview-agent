@@ -1,15 +1,15 @@
 // Main page controller: input panel, generate (single or compare), results, filters, exports, history.
 import * as api from "./api.js";
-import { startConsistency } from "./consistency.js";
 import { coveragePanel } from "./coverage.js";
-import { asPlainText, copyText, download, questionText, slug, toCSV, toMarkdown } from "./export.js";
+import { asPlainText, copyText, download, interviewerText, questionText, slug, toCSV, toMarkdown } from "./export.js";
 import {
-  emptyState, errorCard, h, historyDrawer, icon, jdPane, loadingState, metaPills, questionCard, scorecard,
-  toast, unclearPanel, warningsBlock,
+  clarificationCard, emptyState, errorCard, finalSection, h, historyDrawer, icon, jdPane, loadingState, metaPills,
+  questionCard, scorecard, toast, unclearPanel, warningsBlock,
 } from "./render.js";
 import { TYPE_LABEL } from "./export.js";
 import {
-  applyRegen, canUndo, createEditStack, lockedIds, mixAfterChange, passedMap, pushEdit, toggleLock, undo,
+  applyRegen, canUndo, clarifiedJD, createEditStack, isReady, lockedIds, mixAfterChange, passedMap, pendingReview,
+  pushEdit, toggleApprove, toggleLock, undo,
 } from "./logic.js";
 import { clearHistory, deleteRun, getItem, loadHistory, newId, saveRun, setItem } from "./storage.js";
 
@@ -19,7 +19,6 @@ const els = {
   gen: $("#generate-btn"), genLabel: $("#generate-label"), cancel: $("#cancel-btn"), clear: $("#clear-btn"),
   compare: $("#compare-mode"), repair: $("#auto-repair"), chips: $("#sample-chips"), file: $("#file-input"),
   theme: $("#theme-btn"), themeLabel: $("#theme-label"), history: $("#history-btn"), serverNote: $("#server-note"),
-  cons: $("#cons-btn"), consRuns: $("#cons-runs"), consNote: $("#cons-note"),
 };
 
 let CONFIG = null;
@@ -70,9 +69,6 @@ function bindEvents() {
     els.genLabel.textContent = els.compare.checked ? "Compare V1 vs Final" : "Generate questions";
   });
   els.history.addEventListener("click", openHistory);
-  els.cons.addEventListener("click", runConsistency);
-  els.consRuns.addEventListener("change", consNote);
-  consNote();
   els.file.addEventListener("change", onFile);
   $("#upload-btn").addEventListener("click", () => els.file.click());
   document.addEventListener("keydown", (e) => {
@@ -80,7 +76,10 @@ function bindEvents() {
   });
   // Print / PDF: open every collapsible so notes and check details are included.
   window.addEventListener("beforeprint", () => document.querySelectorAll("details").forEach((d) => { d.dataset.wasOpen = d.open; d.open = true; }));
-  window.addEventListener("afterprint", () => document.querySelectorAll("details").forEach((d) => { d.open = d.dataset.wasOpen === "true"; }));
+  window.addEventListener("afterprint", () => {
+    document.querySelectorAll("details").forEach((d) => { d.open = d.dataset.wasOpen === "true"; });
+    document.body.classList.remove("print-final");     // set by the final section's own Print button
+  });
 }
 
 // ---------- theme ----------
@@ -146,45 +145,15 @@ async function onFile() {
   } catch (e) { toast(e.message, "bad"); }
 }
 
-// ---------- consistency test ----------
-function consNote() {
-  const n = Number(els.consRuns.value);
-  // Each run = Generator + Judge + requirement extractor (3 calls), or 5 if it is auto-repaired.
-  els.consNote.textContent = `Runs the same JD ${n} times with the selected prompt to measure reliability. ` +
-    `This makes about ${n * 3}–${n * 5} AI calls and takes roughly ${Math.round(n * 0.3)}–${n} minutes.`;
-}
-
-async function runConsistency() {
-  if (running) return;
-  const jd = els.jd.value.trim();
-  const v = validation(jd);
-  if (!v.ok) { toast(v.msg || "Paste a job description first.", "bad"); els.jd.focus(); return; }
-  const version = els.version.value;
-  const label = CONFIG.versions.find((x) => x.key === version)?.label || version;
-  current = null;
-  resetEdits();
-  els.results.classList.remove("static");
-  els.results.scrollIntoView({ behavior: "smooth", block: "start" });
-  await startConsistency(els.results, {
-    jd, version, label, runs: Number(els.consRuns.value), checks: CONFIG.checks, model: CONFIG.model,
-    title: (jd.split("\n").find((l) => l.trim()) || "JD").trim().slice(0, 60),
-    onBusy: (busy, ctl) => {
-      running = busy ? ctl : null;
-      setBusy(busy);
-      els.cancel.hidden = true;          // the consistency card has its own "Stop after this run" button
-    },
-  });
-}
-
 // ---------- run ----------
 function setBusy(b) {
   els.gen.disabled = b;
-  els.cons.disabled = b;
   els.cancel.hidden = !b;
   els.results.setAttribute("aria-busy", String(b));
 }
 
-async function run(jdText = els.jd.value, forceMode = null) {
+/** allowVague: "Generate anyway" after the server asked for clarification. */
+async function run(jdText = els.jd.value, forceMode = null, { allowVague = false } = {}) {
   if (running) return;
   const jd = jdText.trim();
   const v = validation(jd);
@@ -205,7 +174,7 @@ async function run(jdText = els.jd.value, forceMode = null) {
   els.results.scrollIntoView({ behavior: "smooth", block: "start" });
 
   const settled = await Promise.allSettled(versions.map((k, i) =>
-    api.generateStream(jd, k, { autoRepair, signal: running.signal, onProgress: loaders[i].update })));
+    api.generateStream(jd, k, { autoRepair, allowVague, signal: running.signal, onProgress: loaders[i].update })));
   running = null;
   setBusy(false);
 
@@ -220,6 +189,9 @@ async function run(jdText = els.jd.value, forceMode = null) {
     if (e.code !== "CANCELLED") toast(e.message, "bad");
     return;
   }
+  // The JD was too vague to write questions without guessing: ask, don't generate.
+  const unclear = Object.values(results).find((r) => r.needsClarification);
+  if (unclear) { showClarification(jd, unclear, compare ? "compare" : "single"); return; }
   resetEdits();
   current = { id: newId(), ts: Date.now(), mode: compare ? "compare" : "single", jd, results,
     title: Object.values(results)[0].role_title || "Untitled role" };
@@ -227,6 +199,22 @@ async function run(jdText = els.jd.value, forceMode = null) {
   show(current, errors, retry);
   const scores = Object.values(results).map((r) => `${r.promptLabel}: ${r.checklist.pass ? "PASS" : "FAIL"} ${r.checklist.score}/6`).join(" · ");
   toast(scores);
+}
+
+function showClarification(jd, result, mode) {
+  els.results.classList.remove("static");
+  const card = clarificationCard(result.clarification, {
+    onSubmit: (answers, extra) => {
+      const next = clarifiedJD(jd, answers, extra);
+      if (!next) { toast("Answer at least one question, or use Generate anyway.", "bad"); return; }
+      els.jd.value = next; setItem("jdia.draft", next); updateCount();
+      run(next, mode);
+    },
+    onAnyway: () => run(jd, mode, { allowVague: true }),
+  });
+  els.results.replaceChildren(card);
+  card.querySelector("textarea")?.focus();
+  toast("This JD needs a few details before questions can be written");
 }
 
 function show(entry, errors = {}, retry = null) {
@@ -393,8 +381,15 @@ function renderSingle(entry, result) {
     commitResult(entry, next);
     toast(next.questions.find((x) => x.id === q.id).locked ? `Question ${q.id} locked: Regenerate all will keep it` : `Question ${q.id} unlocked`);
   };
+  // Approve: the recruiter has read why a question was flagged and decides to use it anyway.
+  const onApprove = (q) => {
+    const next = toggleApprove(result, q.id);
+    commitResult(entry, next);
+    toast(next.questions.find((x) => x.id === q.id).approved ? `Question ${q.id} approved: added to the final interview questions`
+      : `Approval withdrawn: question ${q.id} is back in review`);
+  };
   cards = result.questions.map((q) => {
-    const card = questionCard(q, { onLink, onCopy, onRegen, onLock, onUndo: () => doUndo(entry), canUndo: canUndo(edits, q.id),
+    const card = questionCard(q, { onLink, onCopy, onRegen, onLock, onApprove, onUndo: () => doUndo(entry), canUndo: canUndo(edits, q.id),
       regenDisabled: view.busyId != null });
     if (view.busyId === q.id || (view.busyId === "all" && !q.locked)) {
       card.classList.add("busy");
@@ -407,9 +402,9 @@ function renderSingle(entry, result) {
   view.flash = [];
   const list = h("div", { class: "qlist" }, cards);
   const emptyFilter = h("div", { class: "card pad empty", hidden: true }, h("p", {}, "No questions match this filter."),
-    h("p", { class: "muted small" }, "Try “All”, or switch off “Show only issues”."));
+    h("p", { class: "muted small" }, "Try “All”, or switch off “Needs review only”."));
 
-  // Filters: by type, plus "only issues". Applied by hiding cards; state lives in `view` so edits keep it.
+  // Filters: by type, plus "needs review only". Applied by hiding cards; state lives in `view` so edits keep it.
   const onlyIssues = h("input", { type: "checkbox", id: "only-issues", checked: view.onlyIssues || null });
   const counts = result.mix;
   const filterBtns = [["all", `All (${result.questions.length})`], ["role_skill", `Role-skill (${counts.role_skill})`],
@@ -421,15 +416,27 @@ function renderSingle(entry, result) {
     let shown = 0;
     view.onlyIssues = onlyIssues.checked;
     result.questions.forEach((q, i) => {
-      const hasIssue = (q.issues || []).some((x) => !x.advisory);
-      const vis = (view.type === "all" || q.type === view.type) && (!onlyIssues.checked || hasIssue);
+      const vis = (view.type === "all" || q.type === view.type) && (!onlyIssues.checked || !isReady(q));
       cards[i].hidden = !vis;
       shown += vis;
     });
     emptyFilter.hidden = shown > 0;
   }
   onlyIssues.addEventListener("change", apply);
-  const nIssues = result.questions.filter((q) => (q.issues || []).some((x) => !x.advisory)).length;
+  // Questions that still need the recruiter: said here, in the review area, never in the interviewer's list.
+  const pending = pendingReview(result.questions).map((q) => `Q${q.id}`);
+  const reviewNote = pending.length ? h("div", { class: "notice warn review-note", role: "note" }, icon("warn"),
+    h("span", {}, `${pending.join(", ")} ${pending.length > 1 ? "need" : "needs"} your review before the interview. `
+      + "Each card below explains what was found. Until you approve or regenerate "
+      + `${pending.length > 1 ? "them, they are" : "it, it is"} left out of the final interview questions.`)) : null;
+  const base = `interview-questions-${slug(result.role_title)}-${result.promptVersion}`;
+  const final = finalSection(result, {
+    onCopy: async () => toast(await copyText(interviewerText(result)) ? "Copied the final interview questions" : "Copy failed"),
+    onWord: async () => {
+      try { download(`${base}-interviewer.docx`, await api.downloadWord(result, "interviewer")); toast("Word file downloaded"); } catch (e) { toast(e.message, "bad"); }
+    },
+    onPrint: () => { document.body.classList.add("print-final"); window.print(); },
+  });
   const y = window.scrollY;   // keep the reader's place when re-rendering after an edit
 
   // After the first render, only cards that just changed animate (the rest stay still while you work).
@@ -443,13 +450,15 @@ function renderSingle(entry, result) {
     coverage.el,
     warningsBlock(result),
     unclearPanel(result),
-    h("section", { class: "qa-layout", "aria-label": "Questions" },
+    h("section", { class: "qa-layout", "aria-label": "Question review" },
       h("div", {},
+        h("h2", { class: "section-title review-title" }, icon("edit"), "Review questions"),
         h("div", { class: "filters no-print", role: "group", "aria-label": "Filter questions" }, filterBtns,
           h("span", { class: "spacer" }),
-          h("label", { class: "toggle", for: "only-issues" }, onlyIssues, `Show only issues (${nIssues})`)),
-        list, emptyFilter),
-      pane.el));
+          h("label", { class: "toggle", for: "only-issues" }, onlyIssues, "Needs review only")),
+        reviewNote, list, emptyFilter),
+      pane.el),
+    final);
   apply();
   window.scrollTo({ top: y });
 }

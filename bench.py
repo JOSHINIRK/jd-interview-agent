@@ -6,6 +6,7 @@ Usage:  python bench.py                        (v1 and final, 1 run each)
         python bench.py final --runs 3         (only final, 3 runs each)
         python bench.py v1 final --sample vague
         python bench.py --no-repair            (score attempt 1 only: pure prompt quality)
+        python bench.py --allow-vague          (write questions even for a JD the analysis finds too vague)
 
 Writes to results/ (git-ignored):
   outputs/<version>_<sample>_run<k>.json  every raw result, failures included
@@ -26,7 +27,7 @@ from samples import load, manifest
 from word_export import results_docx
 
 
-def main(versions, runs=1, sample_ids=None, auto_repair=True):
+def main(versions, runs=1, sample_ids=None, auto_repair=True, allow_vague=False):
     out_dir = Path("results")
     (out_dir / "outputs").mkdir(parents=True, exist_ok=True)
     samples = [m for m in manifest() if not sample_ids or m["id"] in sample_ids]
@@ -39,7 +40,9 @@ def main(versions, runs=1, sample_ids=None, auto_repair=True):
                 print(f"Running {labels[v]['label']} on {s['label']} (run {k}/{runs})...", flush=True)
                 row = {"jd": s["label"], "version": labels[v]["label"], "run": k}
                 try:
-                    res = pipe.run(load(s["id"]), v, auto_repair=auto_repair)
+                    res = pipe.run(load(s["id"]), v, auto_repair=auto_repair, clarify=not allow_vague)
+                    if res.get("needsClarification"):     # nothing was generated: the JD was too vague to guess from
+                        raise InputError("NEEDS CLARIFICATION: " + res["clarification"]["reason"], "NEEDS_CLARIFICATION")
                     cl = res["checklist"]
                     cov = res.get("coverage") or {}
                     row.update(marks=[c["pass"] for c in cl["checks"]], passed=cl["pass"], score=cl["score"],
@@ -81,6 +84,7 @@ def parse_args(argv=None):
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--sample", action="append", dest="samples", help="sample id from samples/manifest.json (repeatable)")
     ap.add_argument("--no-repair", action="store_true", help="disable the automatic repair attempt")
+    ap.add_argument("--allow-vague", action="store_true", help="don't stop for clarification on a vague JD")
     a = ap.parse_args(argv)
     bad = [v for v in a.versions if v not in config.selectable_versions()]
     if bad:
@@ -100,4 +104,4 @@ if __name__ == "__main__":
         except (AttributeError, ValueError):
             pass
     args = parse_args()
-    main(args.versions, args.runs, args.samples, not args.no_repair)
+    main(args.versions, args.runs, args.samples, not args.no_repair, args.allow_vague)

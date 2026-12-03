@@ -11,6 +11,7 @@ from docx.shared import Pt, RGBColor
 from checklist import CHECKS, RULES
 from schemas import TYPE_LABELS
 
+AMBER = RGBColor(0x92, 0x40, 0x0E)
 INK = RGBColor(0x1A, 0x1D, 0x3A)
 TEAL = RGBColor(0x0A, 0x84, 0x76)
 GREEN = RGBColor(0x1B, 0x80, 0x49)
@@ -74,6 +75,44 @@ def _to_bytes(doc) -> io.BytesIO:
     return buf
 
 
+def _hard_issues(q: dict) -> list[dict]:
+    return [i for i in q.get("issues") or [] if isinstance(i, dict) and not i.get("advisory")]
+
+
+def is_ready(q: dict) -> bool:
+    """Same rule as static/js/logic.js isReady: passed every check, or approved by the recruiter. A personal topic
+    found by the code scan can never be approved into the interviewer's copy."""
+    hard = _hard_issues(q)
+    blocked = any(i.get("check") == "appropriate" and i.get("source") == "code" for i in hard)
+    return not hard or (bool(q.get("approved")) and not blocked)
+
+
+def interviewer_docx(result: dict) -> io.BytesIO:
+    """The interviewer's copy: only ready questions, numbered 1..n, with no checklist or review notes."""
+    doc = _new_doc()
+    _heading(doc, f"Interview questions: {result.get('role_title') or 'Role'}", 20, INK)
+    meta = doc.add_paragraph().add_run(f"Prepared {datetime.now():%d %b %Y}")
+    meta.font.size = Pt(9)
+    meta.font.color.rgb = GREY
+    qs = [q for q in result.get("questions") or [] if isinstance(q, dict) and is_ready(q)]
+    if not qs:
+        doc.add_paragraph("No question is ready yet.")
+    for n, q in enumerate(qs, 1):
+        p = doc.add_paragraph()
+        rr = p.add_run(f"{n}. {q.get('question', '')}")
+        rr.bold = True
+        rr.font.size = Pt(12)
+        m = doc.add_paragraph()
+        mr = m.add_run(f"Type: {TYPE_LABELS.get(q.get('type'), 'Unlabelled')}"
+                       + (f"   |   Skill tested: {q.get('skill_tested')}" if q.get("skill_tested") else ""))
+        mr.font.size = Pt(9.5)
+        mr.font.color.rgb = GREY
+        doc.add_paragraph().add_run("What a good answer looks like:").bold = True
+        for g in q.get("good_answer") or []:
+            doc.add_paragraph(str(g), style="List Bullet")
+    return _to_bytes(doc)
+
+
 def questions_docx(result: dict) -> io.BytesIO:
     """A Word copy of one result. Scores are taken from the result's own checklist (computed on the server)."""
     cl = result.get("checklist") or {}
@@ -113,9 +152,18 @@ def questions_docx(result: dict) -> io.BytesIO:
         doc.add_paragraph().add_run("What a good answer looks like:").bold = True
         for g in q.get("good_answer") or []:
             doc.add_paragraph(g, style="List Bullet")
+        if _hard_issues(q):
+            sr = doc.add_paragraph().add_run("Approved by the recruiter after review" if is_ready(q)
+                                             else "Needs review: not in the interviewer's copy")
+            sr.bold = True
+            sr.font.size = Pt(9.5)
+            sr.font.color.rgb = GREEN if is_ready(q) else AMBER
         for i in q.get("issues") or []:
-            ir = doc.add_paragraph().add_run(f"Issue ({i.get('source')}, {i.get('label')}): {i.get('reason')}")
-            ir.font.color.rgb = RED
+            if not isinstance(i, dict):
+                continue
+            kind = "Judge note, not scored" if i.get("advisory") else f"Flagged by {i.get('source')}"
+            ir = doc.add_paragraph().add_run(f"{kind} ({i.get('label')}): {i.get('reason')}")
+            ir.font.color.rgb = GREY if i.get("advisory") else AMBER
             ir.font.size = Pt(9.5)
     return _to_bytes(doc)
 

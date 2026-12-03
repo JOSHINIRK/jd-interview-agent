@@ -1,5 +1,5 @@
 // Pure logic with no DOM access, so it can be unit-tested with `node --test tests/js`.
-// Used by app.js (regenerate / undo / lock) and consistency views.
+// Used by app.js (regenerate / undo / lock / approve) and export.js (the interviewer's list).
 
 export const TYPES = ["role_skill", "behavioural", "situational"];
 export const MIX_MIN = { role_skill: 3, behavioural: 3, situational: 2 };
@@ -73,6 +73,56 @@ export function lockedIds(questions) {
 
 export function toggleLock(result, qid) {
   return { ...result, questions: result.questions.map((q) => (q.id === qid ? { ...q, locked: !q.locked } : q)) };
+}
+
+// ---------- review and approval ----------
+// A question is READY for the interviewer when it passed every check, or the recruiter reviewed and approved it.
+// Advisories (Judge notes on a passing check) never block a question.
+
+export function hardIssues(q) {
+  return (q.issues || []).filter((i) => !i.advisory);
+}
+
+/** A personal topic found by the code keyword scan can't be approved away: that question must be replaced. */
+export function blocksApproval(q) {
+  return hardIssues(q).some((i) => i.check === "appropriate" && i.source === "code");
+}
+
+export function isReady(q) {
+  return hardIssues(q).length === 0 || (!!q.approved && !blocksApproval(q));
+}
+
+export function readyQuestions(questions) {
+  return (questions || []).filter(isReady);
+}
+
+export function pendingReview(questions) {
+  return (questions || []).filter((q) => !isReady(q));
+}
+
+export function toggleApprove(result, qid) {
+  return {
+    ...result,
+    questions: result.questions.map((q) => {
+      if (q.id !== qid) return q;
+      if (q.approved) { const { approved, ...rest } = q; return rest; }
+      return blocksApproval(q) || !hardIssues(q).length ? q : { ...q, approved: true };
+    }),
+  };
+}
+
+// ---------- clarification ----------
+export const CLARIFY_HEADING = "Clarifications from the hiring manager:";
+
+/** The JD with the user's answers added at the end (so questions can quote them), or null if nothing was answered.
+ * answers: [{topic, answer}]. A second round of answers is added under the same heading. */
+export function clarifiedJD(jd, answers, extra = "") {
+  const flat = (s) => String(s || "").trim().replace(/\s*\n\s*/g, "; ").replace(/[ \t]+/g, " ");
+  const lines = (answers || []).filter((a) => flat(a.answer)).map((a) => `- ${flat(a.topic) || "Detail"}: ${flat(a.answer)}`);
+  if (flat(extra)) lines.push(`- Other details: ${flat(extra)}`);
+  if (!lines.length) return null;
+  const base = String(jd || "").trimEnd();
+  return base.includes(CLARIFY_HEADING) ? `${base}\n${lines.join("\n")}` : `${base}\n\n${CLARIFY_HEADING}\n${lines.join("\n")}`;
 }
 
 export function passedMap(checklist) {
